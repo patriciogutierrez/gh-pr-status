@@ -67,6 +67,7 @@ pub fn open<R: Requester>(
     prefill: Prefill,
     cx: &mut App,
 ) -> Result<(), String> {
+    let unknown = review::unknown_prefill(&config, &prefill);
     let reviewer = prefill
         .reviewer
         .and_then(|wanted| review::find_choice(&config.reviewers, &wanted));
@@ -102,7 +103,7 @@ pub fn open<R: Requester>(
                 channel,
                 comment,
                 sending: false,
-                error: None,
+                error: unknown,
                 menu: None,
                 query: String::new(),
                 focus_handle: cx.focus_handle(),

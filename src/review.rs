@@ -69,6 +69,34 @@ pub fn find_choice(choices: &[Choice], wanted: &str) -> Option<usize> {
     })
 }
 
+/// What the link named that the form has no option for, said so the user
+/// picks it by hand; `None` when everything matched.
+pub fn unknown_prefill(config: &Config, prefill: &Prefill) -> Option<String> {
+    let mut unknown = Vec::new();
+    if let Some(wanted) = prefill
+        .reviewer
+        .as_deref()
+        .filter(|wanted| find_choice(&config.reviewers, wanted).is_none())
+    {
+        unknown.push(format!("el reviewer «{wanted}»"));
+    }
+    if let Some(wanted) = prefill
+        .channel
+        .as_deref()
+        .filter(|wanted| find_choice(&config.channels, wanted).is_none())
+    {
+        unknown.push(format!("el canal «{wanted}»"));
+    }
+    if let Some(wanted) = prefill
+        .urgency
+        .as_deref()
+        .filter(|wanted| find_urgency(wanted).is_none())
+    {
+        unknown.push(format!("la urgencia «{wanted}»"));
+    }
+    (!unknown.is_empty()).then(|| format!("No encontré {}: elígelo a mano.", unknown.join(", ")))
+}
+
 /// The urgency `wanted` names, by its word or its sticker.
 pub fn find_urgency(wanted: &str) -> Option<usize> {
     let wanted = wanted.trim().to_lowercase();
@@ -299,6 +327,30 @@ mod tests {
         assert_eq!(find_choice(&choices, "U2"), Some(0));
         assert_eq!(find_choice(&choices, "MVargas33"), Some(1));
         assert_eq!(find_choice(&choices, "nadie"), None);
+    }
+
+    #[test]
+    fn the_form_says_which_link_values_it_could_not_match() {
+        let config = Config {
+            webhook: "https://hooks".to_string(),
+            requester: "U0".to_string(),
+            reviewers: parse_choices("Max Vargas:U1:mvargas33"),
+            channels: parse_choices("team-payins-cl-prs:C1"),
+        };
+        let prefill = Prefill {
+            reviewer: Some("Nadie".to_string()),
+            channel: Some("team-payins-cl-prs".to_string()),
+            urgency: Some("ya".to_string()),
+            comment: None,
+        };
+
+        let unknown = unknown_prefill(&config, &prefill);
+
+        assert_eq!(
+            unknown.as_deref(),
+            Some("No encontré el reviewer «Nadie», la urgencia «ya»: elígelo a mano.")
+        );
+        assert_eq!(unknown_prefill(&config, &Prefill::default()), None);
     }
 
     #[test]

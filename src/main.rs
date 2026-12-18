@@ -1603,7 +1603,10 @@ impl Root {
                 self.add_agent(group, remote, false, window, cx);
             }
             Some(control::Command::Ask { url }) => self.ask_agent(&url, window, cx),
-            Some(control::Command::Review { url, prefill }) => self.open_review(&url, prefill, cx),
+            Some(control::Command::Review { url, prefill }) => {
+                cx.activate(true);
+                self.open_review(url.trim_end_matches('/'), prefill, cx);
+            }
             None => {
                 self.folders_error = Some(format!("La app no entiende el link {link}"));
                 cx.notify();
@@ -1673,6 +1676,12 @@ impl Root {
             return;
         }
         let Some(config) = review::config() else {
+            self.folders_error = Some(
+                "Para pedir review, completa en Ajustes el webhook, tu ID de Slack, los reviewers \
+                 y los canales."
+                    .to_string(),
+            );
+            cx.notify();
             return;
         };
         let (url, title) = (pull.url.clone(), pull.title.clone());
