@@ -477,6 +477,9 @@ struct Root {
     pan_from: Option<(f32, f32)>,
     /// The reviews asked for through Slack, by PR URL.
     review_asked: HashMap<String, review::Asked>,
+    /// A review link that came before the user's PRs first loaded, opened
+    /// once they do.
+    pending_review: Option<(String, review::Prefill)>,
     /// What the Dock icon's badge shows, so it is only set when it changes.
     badge: usize,
     /// Whether the control agent is starting.
@@ -517,6 +520,7 @@ impl Root {
             board_dragging: false,
             pan_from: None,
             review_asked: HashMap::new(),
+            pending_review: None,
             badge: 0,
             opening_control: false,
             published: Published::default(),
@@ -649,6 +653,9 @@ impl Root {
                 feed.load = into_load(result);
                 feed.in_flight = false;
                 feed.fetched_at = Some(Instant::now());
+                if let Some((url, prefill)) = this.pending_review.take() {
+                    this.open_review(&url, prefill, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -1665,6 +1672,10 @@ impl Root {
     }
 
     fn open_review(&mut self, url: &str, prefill: review::Prefill, cx: &mut Context<Self>) {
+        if self.mine.fetched_at.is_none() {
+            self.pending_review = Some((url.to_string(), prefill));
+            return;
+        }
         let Some(pull) = self.mine.pulls().iter().find(|pull| pull.url == url) else {
             self.folders_error = Some(format!("No hay un PR tuyo abierto en {url}."));
             cx.notify();
@@ -1672,6 +1683,13 @@ impl Root {
         };
         if self.review_asked.contains_key(url) {
             self.folders_error = Some(format!("Ya se pidió review de {url}."));
+            cx.notify();
+            return;
+        }
+        if pull.draft || pull.review == Review::Approved {
+            self.folders_error = Some(format!(
+                "{url} está en borrador o ya aprobado: no hace falta pedir review."
+            ));
             cx.notify();
             return;
         }
