@@ -1676,6 +1676,13 @@ impl Root {
             self.pending_review = Some((url.to_string(), prefill));
             return;
         }
+        if let Load::Failed(error) = &self.mine.load {
+            self.folders_error = Some(format!(
+                "No se pudieron cargar tus PRs para pedir review: {error}"
+            ));
+            cx.notify();
+            return;
+        }
         let Some(pull) = self.mine.pulls().iter().find(|pull| pull.url == url) else {
             self.folders_error = Some(format!("No hay un PR tuyo abierto en {url}."));
             cx.notify();
