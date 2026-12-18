@@ -8,7 +8,7 @@ use gpui::{
     WindowOptions, deferred, div, prelude::*, px, rgb, size,
 };
 
-use crate::review::{self, Config, Request, URGENCIES};
+use crate::review::{self, Config, Prefill, Request, URGENCIES};
 use crate::text_input::TextInput;
 use crate::{theme, ui};
 
@@ -57,14 +57,29 @@ pub struct ReviewView<R: Requester> {
     focus_handle: FocusHandle,
 }
 
-/// Opens the form in a window of its own, centered, for the PR at `url`.
+/// Opens the form in a window of its own, centered, for the PR at `url`,
+/// with what `prefill` names already chosen.
 pub fn open<R: Requester>(
     root: WeakEntity<R>,
     config: Config,
     url: String,
     title: String,
+    prefill: Prefill,
     cx: &mut App,
 ) -> Result<(), String> {
+    let unknown = review::unknown_prefill(&config, &prefill);
+    let reviewer = prefill
+        .reviewer
+        .and_then(|wanted| review::find_choice(&config.reviewers, &wanted));
+    let channel = prefill
+        .channel
+        .and_then(|wanted| review::find_choice(&config.channels, &wanted))
+        .unwrap_or(0);
+    let urgency = prefill
+        .urgency
+        .and_then(|wanted| review::find_urgency(&wanted))
+        .unwrap_or(1);
+    let comment = prefill.comment.unwrap_or_default();
     let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
     cx.open_window(
         WindowOptions {
@@ -76,19 +91,19 @@ pub fn open<R: Requester>(
             ..Default::default()
         },
         |window, cx| {
-            let comment = cx.new(|cx| TextInput::new("Escribe aquí", cx));
+            let comment = cx.new(|cx| TextInput::with_text("Escribe aquí", comment, cx));
             let typing = comment.read(cx).focus_handle(cx);
             let view = cx.new(|cx| ReviewView {
                 root,
                 config,
                 url,
                 title,
-                reviewer: None,
-                urgency: 1,
-                channel: 0,
+                reviewer,
+                urgency,
+                channel,
                 comment,
                 sending: false,
-                error: None,
+                error: unknown,
                 menu: None,
                 query: String::new(),
                 focus_handle: cx.focus_handle(),

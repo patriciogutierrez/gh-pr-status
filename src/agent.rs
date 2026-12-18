@@ -36,6 +36,17 @@ Antes de crear un worktree, léelo y marca la rama con el número del subgrupo a
 trabajo; si ninguno calza, usa el del grupo. Así cada PR aparece en su subgrupo.
 ";
 
+/// How an agent asks for a review: through the app's form, so the app
+/// knows it was asked.
+pub const REVIEW_HOW_TO: &str = "Pedir review de un PR: `open 'prmanager://solicitar-review?pr=<url>\
+&reviewer=<nombre o login de GitHub>&urgencia=<highest|high|medium|low>&comentario=<texto>'`, cada \
+valor con percent-encoding; `reviewer`, `canal`, `urgencia` y `comentario` son opcionales. La app \
+abre el formulario lleno y el usuario lo envía. Nunca pidas la review por otro lado (Slack, webhook): \
+así la app registra que se pidió.";
+/// What `CLAUDE.md` says about asking for reviews; added to the folders made
+/// before it.
+const REVIEW_HEADING: &str = "## Pedir review";
+
 /// Where a group's agent runs and what starts it.
 pub struct Launch {
     pub dir: PathBuf,
@@ -202,8 +213,8 @@ fn agent_dir(folder: &Folder) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Writes `subgrupos.md`, and tells a `CLAUDE.md` from before subgroups about
-/// it.
+/// Writes `subgrupos.md`, and tells a `CLAUDE.md` from before subgroups or
+/// from before review links about them.
 fn write_subgroups_file(dir: &Path, folder: &Folder, subgroups: &[Folder]) -> Result<(), String> {
     let error =
         |error: std::io::Error| format!("No se pudo actualizar la carpeta del grupo: {error}");
@@ -214,6 +225,12 @@ fn write_subgroups_file(dir: &Path, folder: &Folder, subgroups: &[Folder]) -> Re
     let mut updated = without_orca(&text, &code_dir()?, folder.id);
     if !updated.contains(SUBGROUPS_FILE) {
         updated = format!("{}\n{SUBGROUPS_SECTION}", updated.trim_end());
+    }
+    if !updated.contains("solicitar-review") {
+        updated = format!(
+            "{}\n\n{REVIEW_HEADING}\n\n{REVIEW_HOW_TO}\n",
+            updated.trim_end()
+        );
     }
     if updated != text {
         std::fs::write(&claude, updated).map_err(error)?;
@@ -317,7 +334,11 @@ investigar y decidir qué repos hay que tocar.
 {how_to}## Worktrees
 
 Ninguno todavía.
-{SUBGROUPS_SECTION}",
+{SUBGROUPS_SECTION}
+{REVIEW_HEADING}
+
+{REVIEW_HOW_TO}
+",
         name = folder.name,
         how_to = how_to(code, folder.id),
     )
@@ -447,6 +468,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(claude.matches("## Subgrupos").count(), 1);
+        assert_eq!(claude.matches(REVIEW_HEADING).count(), 1);
         assert!(claude.starts_with("# Grupo: Activaciones"));
     }
 

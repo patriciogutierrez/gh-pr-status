@@ -57,10 +57,6 @@ pub struct TextInput {
 }
 
 impl TextInput {
-    pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
-        Self::with_text(placeholder, String::new(), cx)
-    }
-
     /// A field that starts with `text`, the cursor at its end.
     pub fn with_text(placeholder: &'static str, text: String, cx: &mut Context<Self>) -> Self {
         let end = text.len();

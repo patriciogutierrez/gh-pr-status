@@ -162,7 +162,8 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   abrir un agente en un grupo o pasarle un PR a su agente. La app le deja al día
   `~/Library/Application Support/PR Manager/estado.json` (grupos, agentes, PRs y su siguiente
   acción) y él actúa abriendo links que la app atiende:
-  `prmanager://nuevo-agente?grupo=<id>&remoto=1` y `prmanager://pedir?pr=<url>`. Los agentes que
+  `prmanager://nuevo-agente?grupo=<id>&remoto=1`, `prmanager://pedir?pr=<url>` y
+  `prmanager://solicitar-review?pr=<url>` (ver «Solicitar review»). Los agentes que
   abre así no cambian lo que muestra la ventana del Mac.
 - **Canvas de Slack**: con un token de usuario en Ajustes que tenga `canvases:write`, la app
   crea un canvas «PR Manager» con cada grupo, sus agentes y sus PRs (link, siguiente acción y
@@ -246,7 +247,12 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   review del equipo, que publica el pedido con su botón «aprobar»; tú vas como requester. La
   fila dice «review pedido hace N» hasta que el PR quede aprobado, su punto de estado lleva un
   anillo teal (que se queda después de la aprobación), y el menú deja de ofrecer
-  el pedido; se recuerda en `reviews.sqlite`, junto a los otros archivos locales. Con
+  el pedido; se recuerda en `reviews.sqlite`, junto a los otros archivos locales.
+  Un agente lo abre ya lleno con
+  `open 'prmanager://solicitar-review?pr=<url>&reviewer=<nombre, ID o login>&canal=<nombre o ID>&urgencia=<low…highest>&comentario=<texto>'`
+  (valores con percent-encoding; todos menos `pr` son opcionales). Tú lo revisas y lo envías,
+  así queda registrado igual que uno pedido a mano. El `CLAUDE.md` de cada grupo y el del agente
+  de control traen esta instrucción. Con
   `GH_PR_STATUS_SLACK_TOKEN` (un token de usuario con `channels:history` y `groups:history`),
   la app busca unos segundos después el mensaje que publicó el workflow, y desde ahí «Ver
   pedido en Slack» abre el hilo exacto, la fila suma «N respuestas en Slack» y cada respuesta

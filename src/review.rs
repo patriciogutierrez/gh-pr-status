@@ -45,6 +45,66 @@ pub struct Config {
     pub channels: Vec<Choice>,
 }
 
+/// What a `prmanager://solicitar-review` link fills in before the form
+/// opens; anything left out keeps the form's own default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Prefill {
+    pub reviewer: Option<String>,
+    pub channel: Option<String>,
+    pub urgency: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// The choice `wanted` names: by its name (case and accents aside), its
+/// Slack ID or its GitHub login.
+pub fn find_choice(choices: &[Choice], wanted: &str) -> Option<usize> {
+    let name = plain(wanted.trim()).to_lowercase();
+    choices.iter().position(|choice| {
+        plain(&choice.name).to_lowercase() == name
+            || choice.id == wanted.trim()
+            || choice
+                .github
+                .as_deref()
+                .is_some_and(|login| login.eq_ignore_ascii_case(wanted.trim()))
+    })
+}
+
+/// What the link named that the form has no option for, said so the user
+/// picks it by hand; `None` when everything matched.
+pub fn unknown_prefill(config: &Config, prefill: &Prefill) -> Option<String> {
+    let mut unknown = Vec::new();
+    if let Some(wanted) = prefill
+        .reviewer
+        .as_deref()
+        .filter(|wanted| find_choice(&config.reviewers, wanted).is_none())
+    {
+        unknown.push(format!("el reviewer «{wanted}»"));
+    }
+    if let Some(wanted) = prefill
+        .channel
+        .as_deref()
+        .filter(|wanted| find_choice(&config.channels, wanted).is_none())
+    {
+        unknown.push(format!("el canal «{wanted}»"));
+    }
+    if let Some(wanted) = prefill
+        .urgency
+        .as_deref()
+        .filter(|wanted| find_urgency(wanted).is_none())
+    {
+        unknown.push(format!("la urgencia «{wanted}»"));
+    }
+    (!unknown.is_empty()).then(|| format!("No encontré {}: elígelo a mano.", unknown.join(", ")))
+}
+
+/// The urgency `wanted` names, by its word or its sticker.
+pub fn find_urgency(wanted: &str) -> Option<usize> {
+    let wanted = wanted.trim().to_lowercase();
+    URGENCIES
+        .iter()
+        .position(|(word, sticker)| *word == wanted || *sticker == wanted)
+}
+
 /// What one request says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -257,6 +317,48 @@ fn payload(config: &Config, request: &Request) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_is_found_by_its_name_its_slack_id_or_its_github_login() {
+        let choices = parse_choices("Max Vargas:U1:mvargas33,Bastián:U2");
+
+        assert_eq!(find_choice(&choices, "max vargas"), Some(1));
+        assert_eq!(find_choice(&choices, "bastian"), Some(0));
+        assert_eq!(find_choice(&choices, "U2"), Some(0));
+        assert_eq!(find_choice(&choices, "MVargas33"), Some(1));
+        assert_eq!(find_choice(&choices, "nadie"), None);
+    }
+
+    #[test]
+    fn the_form_says_which_link_values_it_could_not_match() {
+        let config = Config {
+            webhook: "https://hooks".to_string(),
+            requester: "U0".to_string(),
+            reviewers: parse_choices("Max Vargas:U1:mvargas33"),
+            channels: parse_choices("team-payins-cl-prs:C1"),
+        };
+        let prefill = Prefill {
+            reviewer: Some("Nadie".to_string()),
+            channel: Some("team-payins-cl-prs".to_string()),
+            urgency: Some("ya".to_string()),
+            comment: None,
+        };
+
+        let unknown = unknown_prefill(&config, &prefill);
+
+        assert_eq!(
+            unknown.as_deref(),
+            Some("No encontré el reviewer «Nadie», la urgencia «ya»: elígelo a mano.")
+        );
+        assert_eq!(unknown_prefill(&config, &Prefill::default()), None);
+    }
+
+    #[test]
+    fn an_urgency_is_found_by_its_word_or_its_sticker() {
+        assert_eq!(find_urgency("High"), Some(1));
+        assert_eq!(find_urgency(":priority-low:"), Some(3));
+        assert_eq!(find_urgency("urgente"), None);
+    }
 
     #[test]
     fn choices_come_as_name_colon_id_pairs_sorted_and_without_accents() {
