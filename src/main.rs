@@ -14,6 +14,8 @@
 //! approved.
 
 mod agent;
+mod canvas;
+mod control;
 mod db;
 mod dock;
 mod folders;
@@ -52,13 +54,30 @@ use status::Group;
 
 actions!(
     app,
-    [Refresh, ShowMine, ShowMerged, OpenSettings, Hide, Quit]
+    [
+        Refresh,
+        ShowMine,
+        ShowMerged,
+        OpenSettings,
+        OpenControl,
+        OpenCanvas,
+        Hide,
+        Quit
+    ]
 );
 
 /// How long a fresh agent gets to show Claude Code's prompt, and how often
 /// it is checked.
 const AGENT_PROMPT_WAIT: Duration = Duration::from_secs(30);
 const AGENT_POLL: Duration = Duration::from_millis(500);
+/// How often the app's state is checked for changes, to write `estado.json`
+/// and the Slack canvas, and how often `prmanager://` links are taken.
+const PUBLISH_TICK: Duration = Duration::from_secs(2);
+const LINK_TICK: Duration = Duration::from_millis(300);
+/// The least time between two rewrites of the canvas.
+const CANVAS_EVERY: Duration = Duration::from_secs(15);
+/// How long the canvas waits after Slack refused it, before trying again.
+const CANVAS_BACKOFF: Duration = Duration::from_secs(10 * 60);
 /// The share of the window's height the agent's panel takes until resized.
 const AGENT_HEIGHT: f32 = 0.45;
 /// How short the agent's panel can get, and how much room it leaves the PRs.
@@ -144,6 +163,8 @@ enum Deploy {
 enum MenuFor {
     Pull(String),
     Folder(i64),
+    /// The panel's "+ Agente", to pick a local or a remote one for the group.
+    NewAgent(i64),
 }
 
 /// The menu a right click opens, where the click happened.
@@ -159,6 +180,9 @@ enum SessionKind {
     Agent,
     /// A plain shell in a PR's worktree.
     Shell,
+    /// The control agent, under Remote Control, that drives the app from
+    /// the phone.
+    Control,
 }
 
 /// A terminal in the panel, one tab.
@@ -172,6 +196,8 @@ struct Session {
     label: SharedString,
     /// Which of its group's agents it is, from 1; 0 for a shell.
     nth: usize,
+    /// Whether Claude runs under Remote Control, reachable from the phone.
+    remote: bool,
     terminal: Entity<terminal::Terminal>,
     /// What Claude was last seen doing, to notice when it stops to wait.
     state: terminal::AgentState,
@@ -186,6 +212,34 @@ struct NewSession {
     dir: PathBuf,
     label: SharedString,
     nth: usize,
+    remote: bool,
+}
+
+/// What the app last published for the phone, and how the canvas is doing.
+#[derive(Default)]
+struct Published {
+    /// The JSON last written to `estado.json`.
+    state: String,
+    /// The markdown last written to the canvas.
+    canvas: String,
+    canvas_id: Option<String>,
+    /// Whether the canvas id was read from disk yet.
+    canvas_loaded: bool,
+    canvas_in_flight: bool,
+    canvas_at: Option<Instant>,
+    /// Until when the canvas waits after Slack refused it.
+    canvas_paused: Option<Instant>,
+}
+
+/// How an agent starts.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Launch {
+    /// The group's first, back in the folder's last conversation.
+    Resume,
+    /// In place of the ended tab with this id, back in the last conversation.
+    Restart(u64),
+    /// One more, in a tab of its own and a new conversation.
+    New,
 }
 
 /// Which PRs the sidebar lets through to the tabs.
@@ -425,6 +479,10 @@ struct Root {
     review_asked: HashMap<String, review::Asked>,
     /// What the Dock icon's badge shows, so it is only set when it changes.
     badge: usize,
+    /// Whether the control agent is starting.
+    opening_control: bool,
+    /// What was last written to `estado.json` and the canvas.
+    published: Published,
     focus_handle: FocusHandle,
 }
 
@@ -460,6 +518,8 @@ impl Root {
             pan_from: None,
             review_asked: HashMap::new(),
             badge: 0,
+            opening_control: false,
+            published: Published::default(),
             focus_handle: cx.focus_handle(),
         };
         root.start_clock(cx);
@@ -660,14 +720,37 @@ impl Root {
         cx.notify();
     }
 
-    /// Opens one more agent for the group, in a tab of its own and a new
-    /// conversation. A subgroup opens one for its group.
-    fn new_agent(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens an agent for the group, under Remote Control when `remote`: the
+    /// group's own in its last conversation when none is running, else one
+    /// more in a tab of its own and a new conversation. A subgroup opens one
+    /// for its group. With `show` the panel comes to it; a request from the
+    /// `prmanager://` link leaves the window as it is.
+    fn add_agent(
+        &mut self,
+        id: i64,
+        remote: bool,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.folders.root(id).map(|folder| folder.id) else {
             return;
         };
-        self.filter = Filter::Folder(root);
-        self.start_agent(root, None, false, window, cx, |_, _, _| {});
+        if show {
+            self.filter = Filter::Folder(root);
+        }
+        let running = self
+            .group_agents(root)
+            .any(|session| !session.terminal.read(cx).exited);
+        let launch = if running {
+            Launch::New
+        } else {
+            match self.group_agents(root).next() {
+                Some(ended) => Launch::Restart(ended.id),
+                None => Launch::Resume,
+            }
+        };
+        self.start_agent(root, launch, remote, show, window, cx, |_, _, _| {});
     }
 
     /// The group's agents, in their tabs' order.
@@ -706,18 +789,23 @@ impl Root {
             cx.notify();
             return;
         }
-        let ended = self.group_agents(root).next().map(|session| session.id);
-        self.start_agent(root, ended, true, window, cx, then);
+        let (launch, remote) = match self.group_agents(root).next() {
+            Some(ended) => (Launch::Restart(ended.id), ended.remote),
+            None => (Launch::Resume, false),
+        };
+        self.start_agent(root, launch, remote, true, window, cx, then);
     }
 
-    /// Starts an agent for the group, in place of the ended tab `replaced`
-    /// names or in a new one, and runs `then` with it shown. With `resume`
-    /// it goes back to the folder's last conversation.
+    /// Starts an agent for the group as `launch` says, under Remote Control
+    /// when `remote`, and runs `then` with it; with `show`, the panel comes
+    /// to it.
+    #[allow(clippy::too_many_arguments)]
     fn start_agent(
         &mut self,
         root: i64,
-        replaced: Option<u64>,
-        resume: bool,
+        launch: Launch,
+        remote: bool,
+        show: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &Entity<terminal::Terminal>, &mut Context<Self>) + 'static,
@@ -728,22 +816,35 @@ impl Root {
         if self.opening_agent.is_some() {
             return;
         }
-        let nth = (1..)
-            .find(|nth| !self.group_agents(root).any(|session| session.nth == *nth))
-            .unwrap_or(1);
-        let label = SharedString::from(match nth {
+        let replaced = match launch {
+            Launch::Restart(id) => Some(id),
+            _ => None,
+        };
+        let nth =
+            match replaced.and_then(|id| self.sessions.iter().find(|session| session.id == id)) {
+                Some(session) => session.nth,
+                None => (1..)
+                    .find(|nth| !self.group_agents(root).any(|session| session.nth == *nth))
+                    .unwrap_or(1),
+            };
+        let label = match nth {
             1 => format!("Agente · {}", folder.name),
             nth => format!("Agente {nth} · {}", folder.name),
-        });
+        };
+        let name = remote.then(|| label.clone());
+        let label = SharedString::from(label);
+        let resume = !matches!(launch, Launch::New);
         let subgroups = self.subgroups(folder.id);
         self.opening_agent = Some(root);
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
-            let launch = cx
-                .background_executor()
-                .spawn(async move { agent::agent_launch(&folder, &subgroups, resume) })
-                .await;
+            let launch =
+                cx.background_executor()
+                    .spawn(async move {
+                        agent::agent_launch(&folder, &subgroups, resume, name.as_deref())
+                    })
+                    .await;
 
             this.update_in(cx, |this, window, cx| {
                 this.opening_agent = None;
@@ -761,11 +862,14 @@ impl Root {
                                 dir,
                                 label,
                                 nth,
+                                remote,
                             },
                             terminal.clone(),
                             cx,
                         );
-                        this.show_session(id, window, cx);
+                        if show {
+                            this.show_session(id, window, cx);
+                        }
                         then(this, &terminal, cx);
                     }
                     Err(error) => this.folders_error = Some(error),
@@ -886,6 +990,7 @@ impl Root {
                                 dir,
                                 label,
                                 nth: 0,
+                                remote: false,
                             },
                             terminal,
                             cx,
@@ -923,6 +1028,7 @@ impl Root {
             dir,
             label,
             nth,
+            remote,
         } = new;
         let watch = cx.observe(&terminal, |this, terminal, cx| {
             this.watch_session(&terminal, cx)
@@ -933,6 +1039,7 @@ impl Root {
         {
             session.terminal = terminal;
             session.state = state;
+            session.remote = remote;
             session._watch = watch;
             return session.id;
         }
@@ -945,6 +1052,7 @@ impl Root {
             dir,
             label,
             nth,
+            remote,
             terminal,
             state,
             _watch: watch,
@@ -1122,14 +1230,10 @@ impl Root {
             .filter(|session| self.in_scope(session))
             .map(|session| self.session_tab(session, session.id == shown.id, cx))
             .collect();
-        // The group's "+ Agente": its agent when none is running, one more
-        // when one is.
+        // The group's "+ Agente", which asks whether the new one is local
+        // or remote.
         let add_agent = match self.scope() {
-            Filter::Folder(root) => Some((
-                root,
-                self.group_agents(root)
-                    .any(|session| !session.terminal.read(cx).exited),
-            )),
+            Filter::Folder(root) => Some(root),
             _ => None,
         };
         Some(
@@ -1153,21 +1257,21 @@ impl Root {
                         .border_color(rgb(theme::BORDER))
                         .bg(rgb(theme::BASE))
                         .children(tabs)
-                        .when_some(add_agent, |this, (root, running)| {
+                        .when_some(add_agent, |this, root| {
                             this.child(ui::button(
                                 "agent-start",
                                 if self.opening_agent.is_some() {
                                     "Abriendo…"
                                 } else {
-                                    "+ Agente"
+                                    "+ Agente ▾"
                                 },
                                 self.opening_agent.is_none(),
-                                cx.listener(move |this, _event, window, cx| {
-                                    if running {
-                                        this.new_agent(root, window, cx)
-                                    } else {
-                                        this.open_agent(root, window, cx)
-                                    }
+                                cx.listener(move |this, event: &gpui::ClickEvent, _window, cx| {
+                                    this.menu = Some(Menu {
+                                        target: MenuFor::NewAgent(root),
+                                        at: event.position(),
+                                    });
+                                    cx.notify();
                                 }),
                             ))
                         })
@@ -1229,6 +1333,9 @@ impl Root {
                 this.child(agent_dot(state))
             })
             .child(session.label.clone())
+            .when(session.remote, |this| {
+                this.child(div().text_color(rgb(theme::TEAL)).child("remoto"))
+            })
             .child(
                 div()
                     .id(SharedString::from(format!("tab-close-{id}")))
@@ -1243,6 +1350,299 @@ impl Root {
                     })),
             )
             .into_any_element()
+    }
+
+    /// Keeps `estado.json` and the Slack canvas following what the app
+    /// shows, checking every few seconds and writing only what changed.
+    fn start_publishing(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, |this, cx| this.publish(cx)).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(PUBLISH_TICK).await;
+            }
+        })
+        .detach();
+    }
+
+    fn publish(&mut self, cx: &mut Context<Self>) {
+        // Until the first load there is nothing worth showing.
+        if matches!(self.mine.load, Load::Loading) {
+            return;
+        }
+        let state = self.state(cx);
+        let json = state.to_string();
+        if json != self.published.state {
+            self.published.state = json.clone();
+            self.save(cx, move || control::write_state(&json));
+        }
+        self.publish_canvas(&state, cx);
+    }
+
+    /// Rewrites the canvas when it changed, at most every `CANVAS_EVERY`, if
+    /// there is a Slack token. A refusal shows once and waits a while.
+    fn publish_canvas(&mut self, state: &serde_json::Value, cx: &mut Context<Self>) {
+        let Some(token) = slack::token() else {
+            return;
+        };
+        let published = &mut self.published;
+        if published.canvas_in_flight
+            || published
+                .canvas_paused
+                .is_some_and(|until| Instant::now() < until)
+            || published
+                .canvas_at
+                .is_some_and(|at| at.elapsed() < CANVAS_EVERY)
+        {
+            return;
+        }
+        let markdown = canvas::markdown(state);
+        if markdown == published.canvas {
+            return;
+        }
+        let loaded = published.canvas_loaded;
+        let known = published.canvas_id.clone();
+        published.canvas_in_flight = true;
+        published.canvas_at = Some(Instant::now());
+
+        cx.spawn(async move |this, cx| {
+            let text = markdown.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let id = if loaded { known } else { folders::canvas_id()? };
+                    let new = canvas::publish(&token, id.as_deref(), &text)?;
+                    if id.as_deref() != Some(new.as_str()) {
+                        folders::save_canvas_id(&new)?;
+                    }
+                    Ok::<_, String>(new)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let published = &mut this.published;
+                published.canvas_in_flight = false;
+                match result {
+                    Ok(id) => {
+                        published.canvas_id = Some(id);
+                        published.canvas_loaded = true;
+                        published.canvas = markdown;
+                    }
+                    Err(error) => {
+                        published.canvas_paused = Some(Instant::now() + CANVAS_BACKOFF);
+                        this.folders_error = Some(format!(
+                            "No se pudo actualizar el canvas de Slack (reintenta en 10 min): {error}"
+                        ));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What the app shows, for `estado.json` and the canvas: each group with
+    /// its agents and PRs, then the PRs in no group.
+    fn state(&self, cx: &App) -> serde_json::Value {
+        let now = now();
+        let pulls = self.mine.pulls();
+        let pull_json = |pull: &PullRequest, subgroup: Option<&str>| {
+            let action = status::action(pull, stack::below(pull, pulls), now);
+            serde_json::json!({
+                "number": pull.number,
+                "repo": pull.repo_name(),
+                "title": pull.title,
+                "url": pull.url,
+                "draft": pull.draft,
+                "action": action.label,
+                "tone": match action.color {
+                    theme::RED => "red",
+                    theme::GREEN => "green",
+                    theme::MUTED => "muted",
+                    _ => "waiting",
+                },
+                "askable": action.task.is_some(),
+                "subgroup": subgroup,
+            })
+        };
+        let groups: Vec<_> = self
+            .folders
+            .list
+            .iter()
+            .filter(|folder| folder.parent.is_none())
+            .map(|folder| {
+                let members: Vec<_> = pulls
+                    .iter()
+                    .filter_map(|pull| {
+                        let member = *self.folders.by_url.get(&pull.url)?;
+                        if !self.folders.includes(folder.id, member) {
+                            return None;
+                        }
+                        let subgroup = (member != folder.id)
+                            .then(|| self.folders.get(member))
+                            .flatten()
+                            .map(|sub| sub.name.as_str());
+                        Some(pull_json(pull, subgroup))
+                    })
+                    .collect();
+                let agents: Vec<_> = self
+                    .group_agents(folder.id)
+                    .map(|session| {
+                        serde_json::json!({
+                            "label": session.label.to_string(),
+                            "state": match session.terminal.read(cx).state() {
+                                terminal::AgentState::Working => "working",
+                                terminal::AgentState::Waiting => "waiting",
+                                terminal::AgentState::Ended => "ended",
+                            },
+                            "remote": session.remote,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "id": folder.id,
+                    "name": folder.name,
+                    "agents": agents,
+                    "pulls": members,
+                })
+            })
+            .collect();
+        let loose: Vec<_> = pulls
+            .iter()
+            .filter(|pull| {
+                self.folders
+                    .by_url
+                    .get(&pull.url)
+                    .and_then(|id| self.folders.get(*id))
+                    .is_none()
+            })
+            .map(|pull| pull_json(pull, None))
+            .collect();
+        let updated = self.mine.fetched_at.map(|at| {
+            let elapsed = chrono::Duration::from_std(at.elapsed()).unwrap_or_default();
+            (chrono::Local::now() - elapsed).format("%H:%M").to_string()
+        });
+        serde_json::json!({
+            "updated": updated,
+            "error": match &self.mine.load {
+                Load::Failed(error) => Some(error.clone()),
+                _ => None,
+            },
+            "groups": groups,
+            "loose": loose,
+        })
+    }
+
+    /// Shows the control agent, starting it under Remote Control the first
+    /// time or after it ended. It lists under "Todos".
+    fn open_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter = Filter::All;
+        let existing = self
+            .sessions
+            .iter()
+            .find(|session| session.kind == SessionKind::Control)
+            .map(|session| (session.id, session.terminal.read(cx).exited));
+        if let Some((id, false)) = existing {
+            self.show_session(id, window, cx);
+            return;
+        }
+        if self.opening_control {
+            return;
+        }
+        self.opening_control = true;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let launch = cx
+                .background_executor()
+                .spawn(async { control::launch() })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.opening_control = false;
+                match launch.and_then(|launch| {
+                    terminal::start(&launch.dir, &launch.command)
+                        .map(|started| (launch.dir, started))
+                }) {
+                    Ok((dir, started)) => {
+                        let terminal = cx.new(|cx| terminal::Terminal::new(started, cx));
+                        let id = this.add_session(
+                            existing.map(|(id, _)| id),
+                            NewSession {
+                                kind: SessionKind::Control,
+                                group: None,
+                                dir,
+                                label: SharedString::from("Control"),
+                                nth: 0,
+                                remote: true,
+                            },
+                            terminal,
+                            cx,
+                        );
+                        this.show_session(id, window, cx);
+                    }
+                    Err(error) => this.folders_error = Some(error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Does what a `prmanager://` link asks, as the control agent opens them.
+    fn follow_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match control::parse(link) {
+            Some(control::Command::NewAgent { group, remote }) => {
+                if self.folders.get(group).is_none() {
+                    self.folders_error =
+                        Some(format!("El link pide un grupo que no existe: {group}"));
+                    cx.notify();
+                    return;
+                }
+                self.add_agent(group, remote, false, window, cx);
+            }
+            Some(control::Command::Ask { url }) => self.ask_agent(&url, window, cx),
+            None => {
+                self.folders_error = Some(format!("La app no entiende el link {link}"));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Opens the canvas in Slack, once the app made it.
+    fn open_canvas(&mut self, cx: &mut Context<Self>) {
+        let team = settings::get(settings::SLACK_TEAM);
+        cx.spawn(async move |this, cx| {
+            let id = cx
+                .background_executor()
+                .spawn(async { folders::canvas_id() })
+                .await;
+            this.update(cx, |this, cx| {
+                match (id, team) {
+                    (Ok(Some(id)), Some(team)) => {
+                        let link = format!("https://app.slack.com/docs/{team}/{id}");
+                        cx.background_executor()
+                            .spawn(async move {
+                                std::process::Command::new("open").arg(link).status().ok();
+                            })
+                            .detach();
+                    }
+                    (Ok(None), _) => this.folders_error = Some(
+                        "Todavía no hay canvas: aparece cuando hay un token de Slack en Ajustes."
+                            .to_string(),
+                    ),
+                    (Ok(Some(_)), None) => {
+                        this.folders_error =
+                            Some("Falta el ID del workspace de Slack en Ajustes.".to_string())
+                    }
+                    (Err(error), _) => this.folders_error = Some(error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Opens the review form for the PR in its own window.
@@ -2118,7 +2518,20 @@ impl Root {
                     } else {
                         "Nuevo agente"
                     },
-                    cx.listener(move |this, _event, window, cx| this.new_agent(id, window, cx)),
+                    cx.listener(move |this, _event, window, cx| {
+                        this.add_agent(id, false, true, window, cx)
+                    }),
+                ));
+                items.push(ui::menu_item(
+                    "menu-new-remote-agent",
+                    if subgroup {
+                        "Nuevo agente remoto del grupo"
+                    } else {
+                        "Nuevo agente remoto"
+                    },
+                    cx.listener(move |this, _event, window, cx| {
+                        this.add_agent(id, true, true, window, cx)
+                    }),
                 ));
                 if !subgroup {
                     items.push(ui::menu_item(
@@ -2152,6 +2565,25 @@ impl Root {
                     cx.listener(move |this, _event, _window, cx| this.delete_folder(id, cx)),
                 ));
                 items
+            }
+            MenuFor::NewAgent(id) => {
+                let id = *id;
+                vec![
+                    ui::menu_item(
+                        "menu-agent-local",
+                        "Local",
+                        cx.listener(move |this, _event, window, cx| {
+                            this.add_agent(id, false, true, window, cx)
+                        }),
+                    ),
+                    ui::menu_item(
+                        "menu-agent-remote",
+                        "Remoto",
+                        cx.listener(move |this, _event, window, cx| {
+                            this.add_agent(id, true, true, window, cx)
+                        }),
+                    ),
+                ]
             }
         };
 
@@ -4133,7 +4565,14 @@ fn main() {
     if let Err(error) = settings::load() {
         eprintln!("{error}");
     }
-    Application::new().run(|cx: &mut App| {
+    let (sender, links) = std::sync::mpsc::channel::<String>();
+    let app = Application::new();
+    app.on_open_urls(move |urls| {
+        for url in urls {
+            sender.send(url).ok();
+        }
+    });
+    app.run(move |cx: &mut App| {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.bind_keys([
@@ -4178,6 +4617,9 @@ fn main() {
             items: vec![
                 MenuItem::action("Ajustes…", OpenSettings),
                 MenuItem::separator(),
+                MenuItem::action("Abrir agente de control", OpenControl),
+                MenuItem::action("Abrir canvas en Slack", OpenCanvas),
+                MenuItem::separator(),
                 MenuItem::os_submenu("Servicios", SystemMenuType::Services),
                 MenuItem::separator(),
                 MenuItem::action("Ocultar PR Manager", Hide),
@@ -4198,6 +4640,7 @@ fn main() {
                 },
                 |window, cx| {
                     let root = cx.new(Root::new);
+                    root.update(cx, |root, cx| root.start_publishing(cx));
                     // Nothing in the window is focusable on its own, so the root
                     // takes focus for the keybindings to reach it.
                     window.focus(&root.read(cx).focus_handle);
@@ -4210,9 +4653,40 @@ fn main() {
         let root = main_window
             .update(cx, |_, _, cx| cx.entity().downgrade())
             .unwrap();
+        let settings_root = root.clone();
         cx.on_action(move |_: &OpenSettings, cx| {
-            root.update(cx, |this, cx| this.open_settings(cx)).ok();
+            settings_root
+                .update(cx, |this, cx| this.open_settings(cx))
+                .ok();
         });
+        cx.on_action(move |_: &OpenCanvas, cx| {
+            let root = root.clone();
+            cx.defer(move |cx| {
+                root.update(cx, |this, cx| this.open_canvas(cx)).ok();
+            });
+        });
+        // Deferred: the menu dispatches while the window is busy, and
+        // updating it then fails without a word.
+        cx.on_action(move |_: &OpenControl, cx| {
+            cx.defer(move |cx| {
+                main_window
+                    .update(cx, |this, window, cx| this.open_control(window, cx))
+                    .ok();
+            });
+        });
+        // The `prmanager://` links macOS hands the app, the first one
+        // possibly before the window exists, taken on the window's turn.
+        cx.spawn(async move |cx| {
+            loop {
+                while let Ok(link) = links.try_recv() {
+                    main_window
+                        .update(cx, |this, window, cx| this.follow_link(&link, window, cx))
+                        .ok();
+                }
+                cx.background_executor().timer(LINK_TICK).await;
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

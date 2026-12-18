@@ -45,21 +45,38 @@ pub struct Launch {
 /// A group's agent: Claude Code in the group's folder, made the first
 /// time, reading every repo. With `resume` it goes back to the folder's last
 /// conversation if there was one; without it, it starts a new one, as the
-/// group's extra agents do. `folder` is a top-level group and `subgroups`
-/// its subgroups.
-pub fn agent_launch(folder: &Folder, subgroups: &[Folder], resume: bool) -> Result<Launch, String> {
+/// group's extra agents do. With `remote` it turns on Remote Control under
+/// that name, so the session can be followed from the phone. `folder` is a
+/// top-level group and `subgroups` its subgroups.
+pub fn agent_launch(
+    folder: &Folder,
+    subgroups: &[Folder],
+    resume: bool,
+    remote: Option<&str>,
+) -> Result<Launch, String> {
     let dir = agent_dir(folder)?;
     write_subgroups_file(&dir, folder, subgroups)?;
-    let mut command = format!("claude --add-dir {}", quote(&code_dir()?));
-    if resume && has_conversation(&dir)? {
+    let continues = resume && has_conversation(&dir)?;
+    Ok(Launch {
+        dir,
+        command: agent_command(&code_dir()?, continues, remote),
+    })
+}
+
+fn agent_command(code: &str, continues: bool, remote: Option<&str>) -> String {
+    let mut command = format!("claude --add-dir {}", quote(code));
+    if continues {
         command.push_str(" --continue");
     }
-    Ok(Launch { dir, command })
+    if let Some(name) = remote {
+        command.push_str(&format!(" --remote-control {}", quote(name)));
+    }
+    command
 }
 
 /// Whether Claude Code kept a conversation from `dir`, under the folder it
 /// names after the path with every other character a dash.
-fn has_conversation(dir: &Path) -> Result<bool, String> {
+pub fn has_conversation(dir: &Path) -> Result<bool, String> {
     let name: String = dir
         .to_string_lossy()
         .chars()
@@ -331,7 +348,7 @@ fn slug(name: &str) -> String {
 }
 
 /// Wraps `text` in single quotes for the shell.
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -494,6 +511,18 @@ mod tests {
         );
         assert_eq!(slug("Conciliación BCI"), "conciliacion-bci");
         assert_eq!(slug("¿?"), "grupo");
+    }
+
+    #[test]
+    fn a_remote_agent_gets_remote_control_under_its_quoted_name() {
+        let local = agent_command("/code", true, None);
+        let remote = agent_command("/code", false, Some("Pagos · Agente 2"));
+
+        assert_eq!(local, "claude --add-dir '/code' --continue");
+        assert_eq!(
+            remote,
+            "claude --add-dir '/code' --remote-control 'Pagos · Agente 2'"
+        );
     }
 
     #[test]

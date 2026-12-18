@@ -3,7 +3,8 @@
 //! replies under it. Everything here blocks and runs on the background
 //! executor.
 
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
@@ -75,6 +76,31 @@ fn reply_count(thread: &Value) -> u64 {
         .map_or(0, |messages| messages.len().saturating_sub(1) as u64)
 }
 
+/// Calls a Slack Web API method that takes a JSON body, with the user token.
+/// The body goes through curl's stdin, never its arguments.
+pub fn post(token: &str, method: &str, body: &Value) -> Result<Value, String> {
+    let url = format!("https://slack.com/api/{method}");
+    let mut child = Command::new(tool::path("curl"))
+        .args(["-sS", "--max-time", "15", "-X", "POST", &url])
+        .args(["-H", &format!("Authorization: Bearer {token}")])
+        .args(["-H", "Content-Type: application/json; charset=utf-8"])
+        .args(["--data-binary", "@-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("No se pudo ejecutar curl: {error}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(body.to_string().as_bytes())
+            .map_err(|error| format!("No se pudo enviar a Slack: {error}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("No se pudo ejecutar curl: {error}"))?;
+    answer(method, &output)
+}
+
 /// Calls a Slack Web API method with the user token.
 fn call(token: &str, method: &str, query: &[(&str, &str)]) -> Result<Value, String> {
     let url = format!("https://slack.com/api/{method}");
@@ -88,6 +114,11 @@ fn call(token: &str, method: &str, query: &[(&str, &str)]) -> Result<Value, Stri
     let output = command
         .output()
         .map_err(|error| format!("No se pudo ejecutar curl: {error}"))?;
+    answer(method, &output)
+}
+
+/// What Slack answered, or why the call failed.
+fn answer(method: &str, output: &std::process::Output) -> Result<Value, String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("No se pudo llegar a Slack: {}", stderr.trim()));

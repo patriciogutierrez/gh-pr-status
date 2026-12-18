@@ -20,6 +20,8 @@ const AGENT_HEIGHT: &str = "agent_height";
 const COLLAPSED: &str = "collapsed";
 /// Where each folder's agent folder is remembered, followed by the folder id.
 const AGENT_DIR: &str = "agent_dir:";
+/// Where the id of the Slack canvas the app keeps is remembered.
+const CANVAS_ID: &str = "canvas_id";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folder {
@@ -135,6 +137,15 @@ pub fn agent_dir(folder: i64) -> Result<Option<String>, String> {
 
 pub fn save_agent_dir(folder: i64, dir: &str) -> Result<(), String> {
     write_setting(&open()?, &format!("{AGENT_DIR}{folder}"), dir)
+}
+
+/// The Slack canvas the app keeps, once it made one.
+pub fn canvas_id() -> Result<Option<String>, String> {
+    read_setting(&open()?, CANVAS_ID)
+}
+
+pub fn save_canvas_id(id: &str) -> Result<(), String> {
+    write_setting(&open()?, CANVAS_ID, id)
 }
 
 fn read_width(db: &Connection) -> Result<Option<f32>, String> {

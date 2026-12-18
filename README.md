@@ -63,7 +63,7 @@ set -a; source .env; set +a; cargo run --release   # una vez; después basta con
 | `GH_PR_STATUS_REVIEW_WEBHOOK` | URL del webhook del workflow de review de Slack (`hooks.slack.com/triggers/…`). Habilita el formulario «Solicitar review» | `https://hooks.slack.com/triggers/T…/…/…` |
 | `GH_PR_STATUS_SLACK_USER` | Tu ID de usuario de Slack, que va como requester | `U0123456789` |
 | `GH_PR_STATUS_REVIEWERS` | Los reviewers del formulario, como `Nombre:IDdeSlack` o `Nombre:IDdeSlack:loginDeGitHub` separados por coma. Con el login, el pedido también lo asigna como reviewer en GitHub | `Ana:U01:ana-gh,Beto:U02` |
-| `GH_PR_STATUS_SLACK_TOKEN` | Token de usuario de Slack (`xoxp-…`) con `channels:history` y `groups:history`, para ubicar el pedido de review y contar sus respuestas | `xoxp-…` |
+| `GH_PR_STATUS_SLACK_TOKEN` | Token de usuario de Slack (`xoxp-…`) con `channels:history` y `groups:history`, para ubicar el pedido de review y contar sus respuestas, y `canvases:write` para el canvas | `xoxp-…` |
 | `GH_PR_STATUS_REVIEW_CHANNELS` | Los canales del formulario, igual; el primero queda preseleccionado | `team-prs:C0123456789` |
 | `GH_PR_STATUS_SLACK_TEAM` | ID del workspace de Slack (`T…`, aparece en `app.slack.com/client/<id>/…`). Con él el canal se abre directo en la app de Slack; sin él pasa por el navegador | `T0123456789` |
 
@@ -152,7 +152,24 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   puede tener **varios agentes a la vez**: con uno corriendo, «+ Agente» en el panel (o clic
   derecho → «Nuevo agente») abre otra pestaña («Agente 2 · …») en la misma carpeta, con una
   conversación nueva. «Pedir al agente» le escribe al agente que tienes a la vista, o si no al
-  primero que esté corriendo.
+  primero que esté corriendo. «+ Agente ▾» pregunta si el agente es **Local** o **Remoto**; el
+  remoto corre con `claude --remote-control "<Agente N · grupo>"`, así aparece con ese nombre en
+  la app de Claude del celular sin escribir `/rc`, y su pestaña dice «remoto». El clic derecho
+  del grupo ofrece lo mismo («Nuevo agente» y «Nuevo agente remoto»).
+- **Agente de control, para manejar la app desde el celular**: menú PR Manager → «Abrir agente
+  de control» abre una sesión de Claude Code con Remote Control («Control · PR Manager») en
+  `~/orca/control`. Desde la app de Claude del celular le preguntas cómo van tus PRs o le pides
+  abrir un agente en un grupo o pasarle un PR a su agente. La app le deja al día
+  `~/Library/Application Support/PR Manager/estado.json` (grupos, agentes, PRs y su siguiente
+  acción) y él actúa abriendo links que la app atiende:
+  `prmanager://nuevo-agente?grupo=<id>&remoto=1` y `prmanager://pedir?pr=<url>`. Los agentes que
+  abre así no cambian lo que muestra la ventana del Mac.
+- **Canvas de Slack**: con un token de usuario en Ajustes que tenga `canvases:write`, la app
+  crea un canvas «PR Manager» con cada grupo, sus agentes y sus PRs (link, siguiente acción y
+  un emoji de estado) y lo reescribe cuando algo cambia, como mucho cada 15 segundos. Editarlo
+  no notifica. Menú PR Manager → «Abrir canvas en Slack» lo abre (pide el ID del workspace en
+  Ajustes); desde el celular, búscalo como «PR Manager» o fíjalo en tu DM. Si lo borras, la
+  app crea otro. Si Slack lo rechaza, la app lo dice y reintenta en 10 minutos.
 - **Worktrees sin Orca**: «Terminal» en el menú de un PR abre una shell en el worktree de su
   rama. Si no hay uno, lo crea en `~/orca/workspaces/<repo>/<rama>` desde el repo de `~/code`, y
   Orca lo muestra cuando lo abras. Cada terminal es
@@ -332,6 +349,8 @@ cargo clippy --all-targets
 | `src/github.rs` | La consulta GraphQL vía `gh`, el parseo de la respuesta y las fechas |
 | `src/pipeline.rs` | La configuración del bot y el parseo de sus comentarios: etapas, horas, errores y estado |
 | `src/folders.rs` | Los grupos de PRs y a cuál pertenece cada uno, en SQLite |
+| `src/control.rs` | El agente de control: su carpeta, su `CLAUDE.md`, `estado.json` y los links `prmanager://` |
+| `src/canvas.rs` | El canvas de Slack: el markdown de lo que muestra la app y cómo se crea o reescribe |
 | `src/agent.rs` | La carpeta, el `CLAUDE.md` y el comando del agente de cada grupo, y lo que se le pide |
 | `src/worktree.rs` | Los worktrees de los repos de `~/code`: listarlos, crearlos, borrarlos y su grupo |
 | `src/terminal.rs` | La terminal del panel del agente: la pseudoterminal, el emulador de Alacritty, el dibujo y el teclado |
