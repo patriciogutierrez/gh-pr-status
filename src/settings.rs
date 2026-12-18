@@ -88,7 +88,7 @@ pub const ALL: [Setting; 13] = [
     secret(
         SLACK_TOKEN,
         "Token de Slack",
-        "Token de usuario (xoxp-…) para seguir los hilos de review",
+        "Token de usuario (xoxp-…): sigue los hilos de review (channels:history, groups:history) y mantiene el canvas (canvases:write)",
     ),
     setting(
         SLACK_CHANNEL,
