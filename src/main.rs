@@ -1603,6 +1603,7 @@ impl Root {
                 self.add_agent(group, remote, false, window, cx);
             }
             Some(control::Command::Ask { url }) => self.ask_agent(&url, window, cx),
+            Some(control::Command::Review { url, prefill }) => self.open_review(&url, prefill, cx),
             None => {
                 self.folders_error = Some(format!("La app no entiende el link {link}"));
                 cx.notify();
@@ -1660,16 +1661,23 @@ impl Root {
         cx.notify();
     }
 
-    fn open_review(&mut self, url: &str, cx: &mut Context<Self>) {
+    fn open_review(&mut self, url: &str, prefill: review::Prefill, cx: &mut Context<Self>) {
         let Some(pull) = self.mine.pulls().iter().find(|pull| pull.url == url) else {
+            self.folders_error = Some(format!("No hay un PR tuyo abierto en {url}."));
+            cx.notify();
             return;
         };
+        if self.review_asked.contains_key(url) {
+            self.folders_error = Some(format!("Ya se pidió review de {url}."));
+            cx.notify();
+            return;
+        }
         let Some(config) = review::config() else {
             return;
         };
         let (url, title) = (pull.url.clone(), pull.title.clone());
         let root = cx.entity().downgrade();
-        self.folders_error = review_view::open(root, config, url, title, cx).err();
+        self.folders_error = review_view::open(root, config, url, title, prefill, cx).err();
         cx.notify();
     }
 
@@ -2417,7 +2425,9 @@ impl Root {
                 items.push(ui::menu_item(
                     "menu-review",
                     "Solicitar review",
-                    cx.listener(move |this, _event, _window, cx| this.open_review(&asked, cx)),
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.open_review(&asked, review::Prefill::default(), cx)
+                    }),
                 ));
             } else if let Some(channel) = slack_channel().filter(|_| wants_review) {
                 let copied = url.to_string();

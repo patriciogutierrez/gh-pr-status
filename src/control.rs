@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::agent;
+use crate::review::Prefill;
 
 /// Where the control agent works, under the home folder.
 const CONTROL_DIR: &str = "orca/control";
@@ -26,6 +27,9 @@ pub enum Command {
     NewAgent { group: i64, remote: bool },
     /// `pedir?pr=<url>`: hand the PR's next action to its group's agent.
     Ask { url: String },
+    /// `solicitar-review?pr=<url>[&reviewer=…&canal=…&urgencia=…&comentario=…]`:
+    /// the review form for the PR, filled in, for the user to send.
+    Review { url: String, prefill: Prefill },
 }
 
 /// The command in a `prmanager://` link, if it is one the app knows.
@@ -45,6 +49,15 @@ pub fn parse(link: &str) -> Option<Command> {
             remote: param("remoto").is_some_and(|value| value == "1"),
         }),
         "pedir" => Some(Command::Ask { url: param("pr")? }),
+        "solicitar-review" => Some(Command::Review {
+            url: param("pr")?,
+            prefill: Prefill {
+                reviewer: param("reviewer"),
+                channel: param("canal"),
+                urgency: param("urgencia"),
+                comment: param("comentario"),
+            },
+        }),
         _ => None,
     }
 }
@@ -136,11 +149,13 @@ Solo esto, abriendo un link con `open` (la app lo recibe y lo hace):
 solo en el Mac.
 - Pedirle al agente de su grupo la siguiente acción de un PR (solo si `askable` es true): \
 `open 'prmanager://pedir?pr=<url del PR, con percent-encoding>'`.
+- {review}
 
 No cambies código, no hagas push ni merge, y no toques otros archivos: para eso están los \
 agentes de cada grupo. Responde corto, pensando en la pantalla de un celular.
 ",
-        state = state.display()
+        state = state.display(),
+        review = agent::REVIEW_HOW_TO,
     )
 }
 
@@ -181,6 +196,26 @@ mod tests {
                 url: "https://github.com/Toku-IA/x/pull/7".to_string()
             })
         );
+    }
+
+    #[test]
+    fn a_review_link_carries_the_pull_request_and_what_to_fill_in() {
+        assert_eq!(
+            parse(
+                "prmanager://solicitar-review?pr=https%3A%2F%2Fgithub.com%2FToku-IA%2Fx%2Fpull%2F7\
+                 &reviewer=Max%20Vargas&urgencia=high&comentario=Revisa+esto"
+            ),
+            Some(Command::Review {
+                url: "https://github.com/Toku-IA/x/pull/7".to_string(),
+                prefill: Prefill {
+                    reviewer: Some("Max Vargas".to_string()),
+                    channel: None,
+                    urgency: Some("high".to_string()),
+                    comment: Some("Revisa esto".to_string()),
+                },
+            })
+        );
+        assert_eq!(parse("prmanager://solicitar-review?reviewer=Max"), None);
     }
 
     #[test]

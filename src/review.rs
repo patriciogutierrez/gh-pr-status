@@ -45,6 +45,38 @@ pub struct Config {
     pub channels: Vec<Choice>,
 }
 
+/// What a `prmanager://solicitar-review` link fills in before the form
+/// opens; anything left out keeps the form's own default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Prefill {
+    pub reviewer: Option<String>,
+    pub channel: Option<String>,
+    pub urgency: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// The choice `wanted` names: by its name (case and accents aside), its
+/// Slack ID or its GitHub login.
+pub fn find_choice(choices: &[Choice], wanted: &str) -> Option<usize> {
+    let name = plain(wanted.trim()).to_lowercase();
+    choices.iter().position(|choice| {
+        plain(&choice.name).to_lowercase() == name
+            || choice.id == wanted.trim()
+            || choice
+                .github
+                .as_deref()
+                .is_some_and(|login| login.eq_ignore_ascii_case(wanted.trim()))
+    })
+}
+
+/// The urgency `wanted` names, by its word or its sticker.
+pub fn find_urgency(wanted: &str) -> Option<usize> {
+    let wanted = wanted.trim().to_lowercase();
+    URGENCIES
+        .iter()
+        .position(|(word, sticker)| *word == wanted || *sticker == wanted)
+}
+
 /// What one request says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -257,6 +289,24 @@ fn payload(config: &Config, request: &Request) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_is_found_by_its_name_its_slack_id_or_its_github_login() {
+        let choices = parse_choices("Max Vargas:U1:mvargas33,Bastián:U2");
+
+        assert_eq!(find_choice(&choices, "max vargas"), Some(1));
+        assert_eq!(find_choice(&choices, "bastian"), Some(0));
+        assert_eq!(find_choice(&choices, "U2"), Some(0));
+        assert_eq!(find_choice(&choices, "MVargas33"), Some(1));
+        assert_eq!(find_choice(&choices, "nadie"), None);
+    }
+
+    #[test]
+    fn an_urgency_is_found_by_its_word_or_its_sticker() {
+        assert_eq!(find_urgency("High"), Some(1));
+        assert_eq!(find_urgency(":priority-low:"), Some(3));
+        assert_eq!(find_urgency("urgente"), None);
+    }
 
     #[test]
     fn choices_come_as_name_colon_id_pairs_sorted_and_without_accents() {
