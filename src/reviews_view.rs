@@ -209,7 +209,12 @@ impl ReviewsView {
                     reviews.name(approver)
                 )
             } else {
-                format!("De {} · aprobaste", reviews.name(&request.requester))
+                let approver = if approver == me {
+                    "aprobaste".to_string()
+                } else {
+                    format!("aprobó {}", reviews.name(approver))
+                };
+                format!("De {} · {approver}", reviews.name(&request.requester))
             };
             let day = merged::day_of(at);
             let row = row(request, who, merged::time_of(at));
