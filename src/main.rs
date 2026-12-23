@@ -313,7 +313,13 @@ struct Dragged {
     title: SharedString,
 }
 
-/// The chip that follows the cursor while a PR is dragged.
+/// What a terminal's tab carries while it is dragged along the panel.
+struct DraggedTab {
+    id: u64,
+    label: SharedString,
+}
+
+/// The chip that follows the cursor while a PR or a tab is dragged.
 struct DragPreview {
     title: SharedString,
     /// Where the cursor grabbed the row, from the row's corner.
@@ -1129,6 +1135,15 @@ impl Root {
         cx.notify();
     }
 
+    /// Moves the terminal's tab to where `target`'s is.
+    fn move_session(&mut self, id: u64, target: u64, cx: &mut Context<Self>) {
+        let at = |id| self.sessions.iter().position(|session| session.id == id);
+        if let (Some(from), Some(to)) = (at(id), at(target)) {
+            move_item(&mut self.sessions, from, to);
+            cx.notify();
+        }
+    }
+
     /// Ends the terminal and takes its tab away.
     fn close_session(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(at) = self.sessions.iter().position(|session| session.id == id) {
@@ -1307,7 +1322,8 @@ impl Root {
         )
     }
 
-    /// A terminal's tab: its state, its name and a cross that ends it.
+    /// A terminal's tab: its state, its name and a cross that ends it. It is
+    /// dragged onto another to take its place.
     fn session_tab(
         &self,
         session: &Session,
@@ -1336,6 +1352,20 @@ impl Root {
             .on_click(
                 cx.listener(move |this, _event, window, cx| this.show_session(id, window, cx)),
             )
+            .on_drag(
+                DraggedTab {
+                    id,
+                    label: session.label.clone(),
+                },
+                |dragged, at, _window, cx| {
+                    let title = dragged.label.clone();
+                    cx.new(|_| DragPreview { title, at })
+                },
+            )
+            .drag_over::<DraggedTab>(|style, _, _, _| drop_highlight(style))
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _window, cx| {
+                this.move_session(dragged.id, id, cx)
+            }))
             .when(session.kind != SessionKind::Shell, |this| {
                 this.child(agent_dot(state))
             })
@@ -4023,7 +4053,14 @@ fn text_width(text: &str, window: &Window) -> f32 {
     f32::from(line.width)
 }
 
-/// How a sidebar entry looks while a PR is dragged over it.
+/// Moves the item at `from` to `to`, shifting the ones in between.
+fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
+    let item = items.remove(from);
+    items.insert(to, item);
+}
+
+/// How a sidebar entry or a tab looks while something it takes is dragged
+/// over it.
 fn drop_highlight(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
     style
         .bg(rgb(theme::SURFACE_ACTIVE))
@@ -4746,6 +4783,19 @@ mod tests {
             Some("Toku-IA")
         );
         assert_eq!(owner_of("https://gitlab.com/Toku-IA/x/pull/1"), None);
+    }
+
+    #[test]
+    fn a_dragged_tab_takes_the_place_of_the_one_it_is_dropped_on() {
+        let moved = |from, to| {
+            let mut tabs = vec!['a', 'b', 'c', 'd'];
+            move_item(&mut tabs, from, to);
+            tabs
+        };
+
+        assert_eq!(moved(0, 2), ['b', 'c', 'a', 'd']);
+        assert_eq!(moved(3, 1), ['a', 'd', 'b', 'c']);
+        assert_eq!(moved(1, 1), ['a', 'b', 'c', 'd']);
     }
 
     #[test]
