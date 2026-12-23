@@ -530,9 +530,9 @@ struct Root {
     /// What was last written to `estado.json` and the canvas.
     published: Published,
     focus_handle: FocusHandle,
-    /// Whether the groups have been read, which putting the window back
-    /// where it was waits for.
-    folders_loaded: bool,
+    /// Whether reading the groups went well, once it ended; putting the
+    /// window back where it was waits for it.
+    folders_loaded: Option<bool>,
     /// Whether the window is back where it was left; until then nothing is
     /// saved over it.
     restored: bool,
@@ -591,7 +591,7 @@ impl Root {
             opening_control: false,
             published: Published::default(),
             focus_handle: cx.focus_handle(),
-            folders_loaded: false,
+            folders_loaded: None,
             restored: false,
             saved_snapshot: String::new(),
             _save_on_quit: save_on_quit,
@@ -649,13 +649,33 @@ impl Root {
             return;
         }
         self.saved_snapshot = json.clone();
-        self.save(cx, move || folders::save_last_session(&json));
+        // Unlike `save`, a write that went well leaves other errors shown.
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { folders::save_last_session(&json) })
+                .await;
+            if let Err(error) = result {
+                this.update(cx, |this, cx| {
+                    this.folders_error = Some(error);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Opens the window where it was left: the selection and the tab, and
     /// each group's agents back in their conversations, one after another,
     /// with the tab each group showed and the panel as it was.
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A copy run from the repo shares the installed app's files: it
+        // neither restores the agents, which the installed app runs, nor
+        // saves over where that one was left.
+        if !installed() {
+            return;
+        }
         cx.spawn_in(window, async move |this, cx| {
             let saved = cx
                 .background_executor()
@@ -663,10 +683,11 @@ impl Root {
                 .await;
             let saved = match saved {
                 Ok(saved) => saved.as_deref().and_then(snapshot::Snapshot::from_json),
+                // Nothing is saved this run, so the last snapshot stays for
+                // the next launch.
                 Err(error) => {
                     this.update(cx, |this, cx| {
                         this.folders_error = Some(error);
-                        this.restored = true;
                         cx.notify();
                     })
                     .ok();
@@ -677,11 +698,17 @@ impl Root {
                 this.update(cx, |this, _| this.restored = true).ok();
                 return;
             };
-            while this
-                .update(cx, |this, _| !this.folders_loaded)
-                .unwrap_or(false)
-            {
-                cx.background_executor().timer(RESTORE_TICK).await;
+            let loaded = loop {
+                match this.update(cx, |this, _| this.folders_loaded) {
+                    Ok(Some(loaded)) => break loaded,
+                    Ok(None) => cx.background_executor().timer(RESTORE_TICK).await,
+                    Err(_) => return,
+                }
+            };
+            // Without the groups the agents can't start, and saving now would
+            // lose them for the next launch.
+            if !loaded {
+                return;
             }
             let placed = this.update(cx, |this, cx| {
                 this.filter = match saved.place {
@@ -713,7 +740,12 @@ impl Root {
                     cx.background_executor().timer(RESTORE_TICK).await;
                 }
                 this.update_in(cx, |this, window, cx| {
-                    if this.folders.get(agent.group).is_some() {
+                    // One the user opened meanwhile already holds its place.
+                    let taken = this.group_agents(agent.group).any(|session| {
+                        session.nth == agent.nth
+                            || session.conversation.as_ref() == Some(&agent.conversation)
+                    });
+                    if this.folders.get(agent.group).is_some() && !taken {
                         let launch = Launch::Restore {
                             nth: agent.nth,
                             conversation: agent.conversation,
@@ -2126,7 +2158,7 @@ impl Root {
                 .await;
 
             this.update(cx, |this, cx| {
-                this.folders_loaded = true;
+                this.folders_loaded = Some(this.folders_loaded == Some(true) || result.is_ok());
                 match result {
                     Ok(loaded) => {
                         if let Filter::Folder(id) = this.filter
@@ -5152,6 +5184,14 @@ impl Render for Root {
                 this.child(self.menu(menu, cx))
             })
     }
+}
+
+/// Whether this is the app installed as a bundle, not a build run from the
+/// repo.
+fn installed() -> bool {
+    std::env::current_exe()
+        .map(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
+        .unwrap_or(false)
 }
 
 /// The width of a board column: the one set in Ajustes, kept in range, or
