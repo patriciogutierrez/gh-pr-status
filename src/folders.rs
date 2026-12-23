@@ -22,6 +22,8 @@ const COLLAPSED: &str = "collapsed";
 const AGENT_DIR: &str = "agent_dir:";
 /// Where the id of the Slack canvas the app keeps is remembered.
 const CANVAS_ID: &str = "canvas_id";
+/// Where the window was left: the selection, the tab and the agents.
+const LAST_SESSION: &str = "last_session";
 /// Where the highest folder id in use at any deletion is remembered: branches
 /// keep their folder's id, so a new folder must not get a deleted one's.
 const LAST_ID: &str = "last_folder_id";
@@ -140,6 +142,15 @@ pub fn agent_dir(folder: i64) -> Result<Option<String>, String> {
 
 pub fn save_agent_dir(folder: i64, dir: &str) -> Result<(), String> {
     write_setting(&open()?, &format!("{AGENT_DIR}{folder}"), dir)
+}
+
+/// Where the user left the window, as `snapshot` writes it.
+pub fn last_session() -> Result<Option<String>, String> {
+    read_setting(&open()?, LAST_SESSION)
+}
+
+pub fn save_last_session(snapshot: &str) -> Result<(), String> {
+    write_setting(&open()?, LAST_SESSION, snapshot)
 }
 
 /// The Slack canvas the app keeps, once it made one.

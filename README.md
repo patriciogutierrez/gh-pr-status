@@ -149,7 +149,7 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
 - **Un agente por grupo**, en un panel bajo los PRs, al lado de la barra lateral, que conserva todo el alto. Con un grupo elegido, el
   botón **Agentes** al pie de la barra lateral (o clic derecho → «Abrir agente») abre una terminal con
   `claude --add-dir ~/code` en la carpeta del grupo, para conversar qué hay que hacer y en qué
-  repos; vuelve a la conversación anterior del grupo si la hay (`--continue`). El mismo botón
+  repos; vuelve a la conversación anterior del grupo si la hay (`--resume`). El mismo botón
   lo oculta o lo vuelve a mostrar, y dice cuántos agentes del grupo corren, y las sesiones siguen corriendo hasta cerrar la app. Un grupo
   puede tener **varios agentes a la vez**: con uno corriendo, «+ Agente» en el panel (o clic
   derecho → «Nuevo agente») abre otra pestaña («Agente 2 · …») en la misma carpeta, con una
@@ -158,6 +158,12 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   remoto corre con `claude --remote-control "<Agente N · grupo>"`, así aparece con ese nombre en
   la app de Claude del celular sin escribir `/rc`, y su pestaña dice «remoto». El clic derecho
   del grupo ofrece lo mismo («Nuevo agente» y «Nuevo agente remoto»).
+- **La app abre donde la dejaste**: recuerda el grupo elegido, la pestaña (Mis PRs,
+  Mergeadas o una lista de Revisiones), si el panel estaba abierto y los agentes de cada grupo.
+  Cada agente corre una conversación con ID propio (`--session-id`), y al abrir la app vuelve a
+  ella con `--resume`, uno tras otro, en el mismo orden de pestañas y con la pestaña que cada
+  grupo mostraba. Los remotos vuelven con Remote Control. Lo guarda cada 5 segundos si algo
+  cambió y al salir, en `groups.sqlite`.
 - **Agente de control, para manejar la app desde el celular**: menú PR Manager → «Abrir agente
   de control» abre una sesión de Claude Code con Remote Control («Control · PR Manager») en
   `~/orca/control`. Desde la app de Claude del celular le preguntas cómo van tus PRs o le pides

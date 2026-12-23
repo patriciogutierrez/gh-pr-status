@@ -53,41 +53,97 @@ pub struct Launch {
     pub command: String,
 }
 
+/// Which Claude Code conversation an agent starts in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Conversation {
+    /// The folder's last one, or a new one when it has none.
+    Latest,
+    /// A new one.
+    New,
+    /// The one with this ID, made with it if it doesn't exist yet.
+    Id(String),
+}
+
+/// A group agent's launch, and the ID of the conversation it runs, which
+/// starts it again in the same one.
+pub struct AgentLaunch {
+    pub launch: Launch,
+    pub conversation: String,
+}
+
 /// A group's agent: Claude Code in the group's folder, made the first
-/// time, reading every repo. With `resume` it goes back to the folder's last
-/// conversation if there was one; without it, it starts a new one, as the
-/// group's extra agents do. With `remote` it turns on Remote Control under
-/// that name, so the session can be followed from the phone. `folder` is a
-/// top-level group and `subgroups` its subgroups.
+/// time, reading every repo, in the conversation `conversation` picks. With
+/// `remote` it turns on Remote Control under that name, so the session can
+/// be followed from the phone. `folder` is a top-level group and
+/// `subgroups` its subgroups.
 pub fn agent_launch(
     folder: &Folder,
     subgroups: &[Folder],
-    resume: bool,
+    conversation: Conversation,
     remote: Option<&str>,
-) -> Result<Launch, String> {
+) -> Result<AgentLaunch, String> {
     let dir = agent_dir(folder)?;
     write_subgroups_file(&dir, folder, subgroups)?;
-    let continues = resume && has_conversation(&dir)?;
-    Ok(Launch {
-        dir,
-        command: agent_command(&code_dir()?, continues, remote),
+    let kept = conversations(&dir)?;
+    let (id, resumes) = match conversation {
+        Conversation::Latest => match kept.first() {
+            Some(latest) => (latest.clone(), true),
+            None => (new_conversation_id()?, false),
+        },
+        Conversation::New => (new_conversation_id()?, false),
+        Conversation::Id(id) => {
+            let resumes = kept.contains(&id);
+            (id, resumes)
+        }
+    };
+    Ok(AgentLaunch {
+        launch: Launch {
+            dir,
+            command: agent_command(&code_dir()?, &id, resumes, remote),
+        },
+        conversation: id,
     })
 }
 
-fn agent_command(code: &str, continues: bool, remote: Option<&str>) -> String {
-    let mut command = format!("claude --add-dir {}", quote(code));
-    if continues {
-        command.push_str(" --continue");
-    }
+/// `--resume` goes back into a conversation Claude Code kept; `--session-id`
+/// starts a new one under that ID.
+fn agent_command(code: &str, id: &str, resumes: bool, remote: Option<&str>) -> String {
+    let flag = if resumes { "--resume" } else { "--session-id" };
+    let mut command = format!("claude --add-dir {} {flag} {}", quote(code), quote(id));
     if let Some(name) = remote {
         command.push_str(&format!(" --remote-control {}", quote(name)));
     }
     command
 }
 
-/// Whether Claude Code kept a conversation from `dir`, under the folder it
-/// names after the path with every other character a dash.
+/// A random version 4 UUID, the shape Claude Code takes for a session ID.
+fn new_conversation_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut random| std::io::Read::read_exact(&mut random, &mut bytes))
+        .map_err(|error| format!("No se pudo generar el ID de la conversación: {error}"))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
+/// Whether Claude Code kept a conversation from `dir`.
 pub fn has_conversation(dir: &Path) -> Result<bool, String> {
+    Ok(!conversations(dir)?.is_empty())
+}
+
+/// The IDs of the conversations Claude Code kept from `dir`, the latest
+/// first. They are files named after the ID, in a folder named after the
+/// path with every other character a dash.
+fn conversations(dir: &Path) -> Result<Vec<String>, String> {
     let name: String = dir
         .to_string_lossy()
         .chars()
@@ -95,11 +151,19 @@ pub fn has_conversation(dir: &Path) -> Result<bool, String> {
         .collect();
     let entries = match std::fs::read_dir(home()?.join(".claude/projects").join(name)) {
         Ok(entries) => entries,
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(Vec::new()),
     };
-    Ok(entries
+    let mut kept: Vec<(std::time::SystemTime, String)> = entries
         .flatten()
-        .any(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")))
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .filter_map(|entry| {
+            let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
+            let id = entry.path().file_stem()?.to_string_lossy().into_owned();
+            Some((modified, id))
+        })
+        .collect();
+    kept.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(kept.into_iter().map(|(_, id)| id).collect())
 }
 
 /// What the agent's terminal shows.
@@ -536,15 +600,24 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_agent_gets_remote_control_under_its_quoted_name() {
-        let local = agent_command("/code", true, None);
-        let remote = agent_command("/code", false, Some("Pagos · Agente 2"));
+    fn a_kept_conversation_resumes_and_a_new_one_starts_under_its_id() {
+        let local = agent_command("/code", "abc", true, None);
+        let remote = agent_command("/code", "def", false, Some("Pagos · Agente 2"));
 
-        assert_eq!(local, "claude --add-dir '/code' --continue");
+        assert_eq!(local, "claude --add-dir '/code' --resume 'abc'");
         assert_eq!(
             remote,
-            "claude --add-dir '/code' --remote-control 'Pagos · Agente 2'"
+            "claude --add-dir '/code' --session-id 'def' --remote-control 'Pagos · Agente 2'"
         );
+    }
+
+    #[test]
+    fn a_new_conversation_id_is_a_version_4_uuid() {
+        let id = new_conversation_id().unwrap();
+
+        assert_eq!(id.len(), 36);
+        assert_eq!(&id[14..15], "4");
+        assert!("89ab".contains(&id[19..20]));
     }
 
     #[test]
