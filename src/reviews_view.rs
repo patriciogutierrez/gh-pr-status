@@ -20,6 +20,21 @@ pub enum List {
 }
 
 impl List {
+    const ALL: [List; 3] = [List::Waiting, List::Sent, List::Approved];
+
+    /// The name the list is remembered by.
+    pub fn key(self) -> &'static str {
+        match self {
+            List::Waiting => "waiting",
+            List::Sent => "sent",
+            List::Approved => "approved",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|list| list.key() == key)
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             List::Waiting => "Esperan mi respuesta",

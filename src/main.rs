@@ -31,6 +31,7 @@ mod settings_view;
 mod slack;
 mod slack_reviews;
 mod slack_socket;
+mod snapshot;
 mod stack;
 mod status;
 mod terminal;
@@ -101,6 +102,9 @@ const MERGED_REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How often the clock wakes up to check what is due and repaint the
 /// relative times.
 const TICK: Duration = Duration::from_secs(5);
+/// How often putting the window back checks whether the groups loaded or
+/// the last agent finished opening.
+const RESTORE_TICK: Duration = Duration::from_millis(100);
 /// Steps shown when a pipeline is expanded; errors are always shown on top.
 const RECENT_STEPS: usize = 8;
 /// The comment that starts the deploy pipeline on a PR.
@@ -201,6 +205,9 @@ struct Session {
     nth: usize,
     /// Whether Claude runs under Remote Control, reachable from the phone.
     remote: bool,
+    /// The Claude Code conversation an agent runs, to start it in the same
+    /// one again; `None` for a shell.
+    conversation: Option<String>,
     terminal: Entity<terminal::Terminal>,
     /// What Claude was last seen doing, to notice when it stops to wait.
     state: terminal::AgentState,
@@ -216,6 +223,7 @@ struct NewSession {
     label: SharedString,
     nth: usize,
     remote: bool,
+    conversation: Option<String>,
 }
 
 /// What the app last published for the phone, and how the canvas is doing.
@@ -235,14 +243,17 @@ struct Published {
 }
 
 /// How an agent starts.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Launch {
     /// The group's first, back in the folder's last conversation.
     Resume,
-    /// In place of the ended tab with this id, back in the last conversation.
+    /// In place of the ended tab with this id, back in its conversation.
     Restart(u64),
     /// One more, in a tab of its own and a new conversation.
     New,
+    /// As the `nth` agent it was when the app last closed, back in its
+    /// conversation.
+    Restore { nth: usize, conversation: String },
 }
 
 /// Which PRs the sidebar lets through to the tabs.
@@ -519,10 +530,28 @@ struct Root {
     /// What was last written to `estado.json` and the canvas.
     published: Published,
     focus_handle: FocusHandle,
+    /// Whether the groups have been read, which putting the window back
+    /// where it was waits for.
+    folders_loaded: bool,
+    /// Whether the window is back where it was left; until then nothing is
+    /// saved over it.
+    restored: bool,
+    /// The snapshot last saved, so an unchanged one isn't written again.
+    saved_snapshot: String,
+    /// Saves where the window was left as the app quits.
+    _save_on_quit: gpui::Subscription,
 }
 
 impl Root {
     fn new(cx: &mut Context<Self>) -> Self {
+        let save_on_quit = cx.on_app_quit(|this: &mut Root, _cx| {
+            if this.restored
+                && let Err(error) = folders::save_last_session(&this.snapshot().to_json())
+            {
+                eprintln!("{error}");
+            }
+            async {}
+        });
         let root = Self {
             tab: Tab::Mine,
             mine: Feed::new(),
@@ -562,6 +591,10 @@ impl Root {
             opening_control: false,
             published: Published::default(),
             focus_handle: cx.focus_handle(),
+            folders_loaded: false,
+            restored: false,
+            saved_snapshot: String::new(),
+            _save_on_quit: save_on_quit,
         };
         root.start_clock(cx);
         Self::load_folders(cx);
@@ -570,6 +603,160 @@ impl Root {
         Self::load_review_asked(cx);
         slack_socket::start();
         root
+    }
+
+    /// Where the window is now, as the next launch should open it.
+    fn snapshot(&self) -> snapshot::Snapshot {
+        let agents = self
+            .sessions
+            .iter()
+            .filter(|session| session.kind == SessionKind::Agent)
+            .filter_map(|session| {
+                let group = session.group?;
+                Some(snapshot::Agent {
+                    group,
+                    nth: session.nth,
+                    remote: session.remote,
+                    conversation: session.conversation.clone()?,
+                    shown: self.active.get(&Filter::Folder(group)) == Some(&session.id),
+                })
+            })
+            .collect();
+        snapshot::Snapshot {
+            place: match self.filter {
+                Filter::All => snapshot::Place::All,
+                Filter::Loose => snapshot::Place::Loose,
+                Filter::Folder(id) => snapshot::Place::Folder(id),
+            },
+            view: match self.tab {
+                Tab::Mine => snapshot::View::Mine,
+                Tab::Merged => snapshot::View::Merged,
+                Tab::Reviews(list) => snapshot::View::Reviews(list.key().to_string()),
+            },
+            panel_open: self.panel_open,
+            agents,
+        }
+    }
+
+    /// Saves where the window is, once it is back where it was and only
+    /// when something changed.
+    fn save_snapshot(&mut self, cx: &mut Context<Self>) {
+        if !self.restored {
+            return;
+        }
+        let json = self.snapshot().to_json();
+        if json == self.saved_snapshot {
+            return;
+        }
+        self.saved_snapshot = json.clone();
+        self.save(cx, move || folders::save_last_session(&json));
+    }
+
+    /// Opens the window where it was left: the selection and the tab, and
+    /// each group's agents back in their conversations, one after another,
+    /// with the tab each group showed and the panel as it was.
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn(async { folders::last_session() })
+                .await;
+            let saved = match saved {
+                Ok(saved) => saved.as_deref().and_then(snapshot::Snapshot::from_json),
+                Err(error) => {
+                    this.update(cx, |this, cx| {
+                        this.folders_error = Some(error);
+                        this.restored = true;
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let Some(saved) = saved else {
+                this.update(cx, |this, _| this.restored = true).ok();
+                return;
+            };
+            while this
+                .update(cx, |this, _| !this.folders_loaded)
+                .unwrap_or(false)
+            {
+                cx.background_executor().timer(RESTORE_TICK).await;
+            }
+            let placed = this.update(cx, |this, cx| {
+                this.filter = match saved.place {
+                    snapshot::Place::All => Filter::All,
+                    snapshot::Place::Loose => Filter::Loose,
+                    snapshot::Place::Folder(id) if this.folders.get(id).is_some() => {
+                        Filter::Folder(id)
+                    }
+                    snapshot::Place::Folder(_) => Filter::All,
+                };
+                this.tab = match &saved.view {
+                    snapshot::View::Mine => Tab::Mine,
+                    snapshot::View::Merged => Tab::Merged,
+                    snapshot::View::Reviews(key) => {
+                        reviews_view::List::from_key(key).map_or(Tab::Mine, Tab::Reviews)
+                    }
+                };
+                cx.notify();
+            });
+            if placed.is_err() {
+                return;
+            }
+            for agent in saved.agents.iter().cloned() {
+                // One agent opens at a time.
+                while this
+                    .update(cx, |this, _| this.opening_agent.is_some())
+                    .unwrap_or(false)
+                {
+                    cx.background_executor().timer(RESTORE_TICK).await;
+                }
+                this.update_in(cx, |this, window, cx| {
+                    if this.folders.get(agent.group).is_some() {
+                        let launch = Launch::Restore {
+                            nth: agent.nth,
+                            conversation: agent.conversation,
+                        };
+                        this.start_agent(
+                            agent.group,
+                            launch,
+                            agent.remote,
+                            false,
+                            window,
+                            cx,
+                            |_, _, _| {},
+                        );
+                    }
+                })
+                .ok();
+            }
+            while this
+                .update(cx, |this, _| this.opening_agent.is_some())
+                .unwrap_or(false)
+            {
+                cx.background_executor().timer(RESTORE_TICK).await;
+            }
+            this.update_in(cx, |this, window, cx| {
+                for agent in saved.agents.iter().filter(|agent| agent.shown) {
+                    let id = this
+                        .group_agents(agent.group)
+                        .find(|session| session.nth == agent.nth)
+                        .map(|session| session.id);
+                    if let Some(id) = id {
+                        this.active.insert(Filter::Folder(agent.group), id);
+                    }
+                }
+                this.panel_open = saved.panel_open;
+                if let Some(session) = this.shown_session() {
+                    window.focus(&session.terminal.focus_handle(cx));
+                }
+                this.restored = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Counts the pending Slack review requests again when the listening
@@ -628,6 +815,7 @@ impl Root {
                         if this.merged.due() {
                             this.reload_merged(cx);
                         }
+                        this.save_snapshot(cx);
                         this.count_slack_reviews(cx);
                         cx.notify();
                     })
@@ -889,39 +1077,47 @@ impl Root {
             Launch::Restart(id) => Some(id),
             _ => None,
         };
-        let nth =
-            match replaced.and_then(|id| self.sessions.iter().find(|session| session.id == id)) {
-                Some(session) => session.nth,
-                None => (1..)
-                    .find(|nth| !self.group_agents(root).any(|session| session.nth == *nth))
-                    .unwrap_or(1),
-            };
+        let ended = replaced.and_then(|id| self.sessions.iter().find(|session| session.id == id));
+        let nth = match (&launch, ended) {
+            (Launch::Restore { nth, .. }, _) => *nth,
+            (_, Some(session)) => session.nth,
+            _ => (1..)
+                .find(|nth| !self.group_agents(root).any(|session| session.nth == *nth))
+                .unwrap_or(1),
+        };
+        let conversation = match &launch {
+            Launch::Resume => agent::Conversation::Latest,
+            Launch::New => agent::Conversation::New,
+            Launch::Restart(_) => ended
+                .and_then(|session| session.conversation.clone())
+                .map_or(agent::Conversation::Latest, agent::Conversation::Id),
+            Launch::Restore { conversation, .. } => agent::Conversation::Id(conversation.clone()),
+        };
         let label = match nth {
             1 => format!("Agente · {}", folder.name),
             nth => format!("Agente {nth} · {}", folder.name),
         };
         let name = remote.then(|| label.clone());
         let label = SharedString::from(label);
-        let resume = !matches!(launch, Launch::New);
         let subgroups = self.subgroups(folder.id);
         self.opening_agent = Some(root);
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
-            let launch =
-                cx.background_executor()
-                    .spawn(async move {
-                        agent::agent_launch(&folder, &subgroups, resume, name.as_deref())
-                    })
-                    .await;
+            let launch = cx
+                .background_executor()
+                .spawn(async move {
+                    agent::agent_launch(&folder, &subgroups, conversation, name.as_deref())
+                })
+                .await;
 
             this.update_in(cx, |this, window, cx| {
                 this.opening_agent = None;
-                match launch.and_then(|launch| {
-                    terminal::start(&launch.dir, &launch.command)
-                        .map(|started| (launch.dir, started))
+                match launch.and_then(|agent| {
+                    terminal::start(&agent.launch.dir, &agent.launch.command)
+                        .map(|started| (agent.launch.dir, agent.conversation, started))
                 }) {
-                    Ok((dir, started)) => {
+                    Ok((dir, conversation, started)) => {
                         let terminal = cx.new(|cx| terminal::Terminal::new(started, cx));
                         // The group may have been deleted while this started.
                         if this.folders.get(root).is_none() {
@@ -938,6 +1134,7 @@ impl Root {
                                 label,
                                 nth,
                                 remote,
+                                conversation: Some(conversation),
                             },
                             terminal.clone(),
                             cx,
@@ -1068,6 +1265,7 @@ impl Root {
                                 label,
                                 nth: 0,
                                 remote: false,
+                                conversation: None,
                             },
                             terminal,
                             cx,
@@ -1106,6 +1304,7 @@ impl Root {
             label,
             nth,
             remote,
+            conversation,
         } = new;
         let watch = cx.observe(&terminal, |this, terminal, cx| {
             this.watch_session(&terminal, cx)
@@ -1117,6 +1316,7 @@ impl Root {
             session.terminal = terminal;
             session.state = state;
             session.remote = remote;
+            session.conversation = conversation;
             session._watch = watch;
             return session.id;
         }
@@ -1130,6 +1330,7 @@ impl Root {
             label,
             nth,
             remote,
+            conversation,
             terminal,
             state,
             _watch: watch,
@@ -1670,6 +1871,7 @@ impl Root {
                                 label: SharedString::from("Control"),
                                 nth: 0,
                                 remote: true,
+                                conversation: None,
                             },
                             terminal,
                             cx,
@@ -1924,6 +2126,7 @@ impl Root {
                 .await;
 
             this.update(cx, |this, cx| {
+                this.folders_loaded = true;
                 match result {
                     Ok(loaded) => {
                         if let Filter::Folder(id) = this.filter
@@ -5060,7 +5263,10 @@ fn main() {
                 },
                 |window, cx| {
                     let root = cx.new(Root::new);
-                    root.update(cx, |root, cx| root.start_publishing(cx));
+                    root.update(cx, |root, cx| {
+                        root.start_publishing(cx);
+                        root.restore(window, cx);
+                    });
                     // Nothing in the window is focusable on its own, so the root
                     // takes focus for the keybindings to reach it.
                     window.focus(&root.read(cx).focus_handle);
