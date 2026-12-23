@@ -164,10 +164,10 @@ fn listen(config: &Config, retry: &mut Duration) -> Result<(), String> {
             .map_err(|_| "Slack mandó algo que no es JSON".to_string())?;
         match envelope["type"].as_str() {
             Some("hello") => {
-                *retry = RETRY_FIRST;
                 set_status(Status::CatchingUp);
                 let outside = catch_up(config)?;
                 changed();
+                *retry = RETRY_FIRST;
                 set_status(Status::Live { outside });
             }
             Some("disconnect") => return Ok(()),
