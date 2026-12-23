@@ -22,8 +22,8 @@ const COLLAPSED: &str = "collapsed";
 const AGENT_DIR: &str = "agent_dir:";
 /// Where the id of the Slack canvas the app keeps is remembered.
 const CANVAS_ID: &str = "canvas_id";
-/// Where the highest folder id ever deleted from is remembered: branches keep
-/// their folder's id, so a new folder must not get a deleted one's.
+/// Where the highest folder id in use at any deletion is remembered: branches
+/// keep their folder's id, so a new folder must not get a deleted one's.
 const LAST_ID: &str = "last_folder_id";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
