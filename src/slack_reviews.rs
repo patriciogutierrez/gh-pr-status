@@ -4,7 +4,7 @@
 //! kept, in `reviews.sqlite` next to the ones sent from the app. Everything
 //! here blocks and runs off the main thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -238,11 +238,14 @@ pub fn catch_up(
     for channel in channels {
         let oldest = catch_up_from(&db, channel, now)?;
         let mut newest = None::<String>;
+        let mut seen = HashSet::new();
+        let mut complete = false;
         let mut cursor = String::new();
         for _ in 0..MAX_PAGES {
             let mut query = vec![
                 ("channel", channel.as_str()),
                 ("oldest", oldest.as_str()),
+                ("inclusive", "true"),
                 ("limit", PAGE_SIZE),
             ];
             if !cursor.is_empty() {
@@ -258,6 +261,7 @@ pub fn catch_up(
             for message in page["messages"].as_array().into_iter().flatten() {
                 store(&db, channel, message, me)?;
                 let ts = message["ts"].as_str().unwrap_or_default();
+                seen.insert(ts.to_string());
                 if newest.as_deref().is_none_or(|newest| later(ts, newest)) {
                     newest = Some(ts.to_string());
                 }
@@ -267,8 +271,12 @@ pub fn catch_up(
                 .unwrap_or_default()
                 .to_string();
             if cursor.is_empty() {
+                complete = true;
                 break;
             }
+        }
+        if complete {
+            forget_missing(&db, channel, &oldest, &seen)?;
         }
         if let Some(newest) = newest {
             advance(&db, channel, &newest)?;
@@ -276,6 +284,34 @@ pub fn catch_up(
     }
     fill_details(&db, token)?;
     Ok(outside)
+}
+
+/// Forgets the requests still waiting in `channel` from `oldest` on that a
+/// full read of that stretch didn't return: they were deleted meanwhile.
+fn forget_missing(
+    db: &Connection,
+    channel: &str,
+    oldest: &str,
+    seen: &HashSet<String>,
+) -> Result<(), String> {
+    let waiting: Vec<String> = db
+        .prepare("SELECT ts FROM slack_requests WHERE channel = ?1 AND approved_by IS NULL")
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![channel], |row| row.get(0))?
+                .collect()
+        })
+        .map_err(db_error)?;
+    for ts in waiting {
+        if !later(oldest, &ts) && !seen.contains(&ts) {
+            db.execute(
+                "DELETE FROM slack_requests WHERE channel = ?1 AND ts = ?2",
+                params![channel, ts],
+            )
+            .map_err(db_error)?;
+        }
+    }
+    Ok(())
 }
 
 /// The oldest point to read `channel` from: the oldest request still
@@ -685,5 +721,24 @@ mod tests {
 
         assert_eq!((waiting, approved, ignored), (1, 1, false));
         assert!(read(&db).unwrap().requests.is_empty());
+    }
+
+    #[test]
+    fn a_full_read_forgets_the_waiting_requests_it_no_longer_finds() {
+        let db = db();
+        let request = |ts: &str| json!({ "ts": ts, "text": "<@ME> ha solicitado una revisión\n*Reviewer:* <@A>" });
+        store(&db, "C1", &request("100.0"), "ME").unwrap();
+        store(&db, "C1", &request("200.0"), "ME").unwrap();
+        store(&db, "C1", &request("300.0"), "ME").unwrap();
+
+        forget_missing(&db, "C1", "200.0", &HashSet::from(["300.0".to_string()])).unwrap();
+        let left: Vec<_> = read(&db)
+            .unwrap()
+            .requests
+            .into_iter()
+            .map(|request| request.ts)
+            .collect();
+
+        assert_eq!(left, ["300.0", "100.0"]);
     }
 }
