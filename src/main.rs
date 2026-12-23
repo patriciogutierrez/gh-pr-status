@@ -752,7 +752,7 @@ impl Root {
         self.with_agent(root, window, cx, |_, _, _| {});
     }
 
-    /// The header's button: hides the panel, shows it again, or starts the
+    /// The sidebar foot's Agentes button: hides the panel, shows it again, or starts the
     /// selected group's agent when the group has no terminal yet.
     fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown_session().is_some() {
@@ -2039,7 +2039,7 @@ impl Root {
             })
     }
 
-    /// What the header's panel button says, if the selection has anything
+    /// What the sidebar foot's Agentes button says, if the selection has anything
     /// to show in the panel.
     fn panel_button(&self) -> Option<&'static str> {
         if self.opening_agent.is_some() {
@@ -3000,7 +3000,11 @@ impl Root {
         let agents = self
             .sessions
             .iter()
-            .filter(|session| self.in_scope(session))
+            .filter(|session| {
+                self.in_scope(session)
+                    && session.kind == SessionKind::Agent
+                    && session.state != terminal::AgentState::Ended
+            })
             .count();
         div()
             .flex()
