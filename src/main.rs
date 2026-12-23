@@ -25,9 +25,12 @@ mod notify;
 mod pipeline;
 mod review;
 mod review_view;
+mod reviews_view;
 mod settings;
 mod settings_view;
 mod slack;
+mod slack_reviews;
+mod slack_socket;
 mod stack;
 mod status;
 mod terminal;
@@ -480,6 +483,11 @@ struct Root {
     /// A review link that came before the user's PRs first loaded, opened
     /// once they do.
     pending_review: Option<(String, review::Prefill)>,
+    /// The Slack review requests not yet approved: the ones the user sent,
+    /// and the ones waiting on the user.
+    slack_pending: (usize, usize),
+    /// The [`slack_socket::version`] they were counted at.
+    slack_version: Option<u64>,
     /// What the Dock icon's badge shows, so it is only set when it changes.
     badge: usize,
     /// Whether the control agent is starting.
@@ -521,6 +529,8 @@ impl Root {
             pan_from: None,
             review_asked: HashMap::new(),
             pending_review: None,
+            slack_pending: (0, 0),
+            slack_version: None,
             badge: 0,
             opening_control: false,
             published: Published::default(),
@@ -531,7 +541,45 @@ impl Root {
         Self::load_sidebar_width(cx);
         Self::load_agent_height(cx);
         Self::load_review_asked(cx);
+        slack_socket::start();
         root
+    }
+
+    /// Counts the pending Slack review requests again when the listening
+    /// thread stored something since the last count.
+    fn count_slack_reviews(&mut self, cx: &mut Context<Self>) {
+        let version = slack_socket::version();
+        if self.slack_version == Some(version) {
+            return;
+        }
+        self.slack_version = Some(version);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { slack_reviews::load() })
+                .await;
+
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(reviews) => {
+                        let me = settings::get(settings::SLACK_USER).unwrap_or_default();
+                        this.slack_pending = (
+                            reviews.sent_pending(&me).count(),
+                            reviews.waiting_on(&me).count(),
+                        );
+                    }
+                    Err(error) => this.folders_error = Some(error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_reviews(&mut self, cx: &mut Context<Self>) {
+        self.folders_error = reviews_view::open(cx).err();
+        cx.notify();
     }
 
     fn load_review_asked(cx: &mut Context<Self>) {
@@ -567,6 +615,7 @@ impl Root {
                         if this.merged.due() {
                             this.reload_merged(cx);
                         }
+                        this.count_slack_reviews(cx);
                         cx.notify();
                     })
                     .is_ok();
@@ -3093,6 +3142,15 @@ impl Root {
                     .text_color(rgb(theme::MUTED))
                     .child(caption),
             )
+            .child(ui::button(
+                "reviews",
+                format!(
+                    "Revisiones {}/{}",
+                    self.slack_pending.0, self.slack_pending.1
+                ),
+                true,
+                cx.listener(|this, _event, _window, cx| this.open_reviews(cx)),
+            ))
             .when_some(self.panel_button(), |this, label| {
                 this.child(ui::button(
                     "agent",

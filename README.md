@@ -39,9 +39,9 @@ Sin configuración la app ya muestra tus PRs, sus checks, reviews y conflictos, 
 cuando te aprueban uno. El resto se configura en la ventana **Ajustes** (menú **PR Manager → Ajustes…** o
 cmd-,): el seguimiento del **pipeline de deploy** (ver [El pipeline](#el-pipeline)), el
 formulario de review de Slack y la carpeta del agente. Se guardan en este Mac, en
-`~/Library/Application Support/PR Manager/settings.sqlite`, salvo el webhook y el token de
+`~/Library/Application Support/PR Manager/settings.sqlite`, salvo el webhook y los tokens de
 Slack, que van al **Llavero de macOS** (servicio `com.patriciogutierrez.pr-manager`). La
-ventana nunca muestra esos dos: dice si hay uno guardado, y lo que escribas lo reemplaza.
+ventana nunca los muestra: dice si hay uno guardado, y lo que escribas lo reemplaza.
 
 Cada ajuste lleva el nombre de la variable de entorno que lo configuraba antes. Si al abrir la
 app una variable está definida y su ajuste no está guardado, la app la guarda; así se pasa
@@ -65,6 +65,8 @@ set -a; source .env; set +a; cargo run --release   # una vez; después basta con
 | `GH_PR_STATUS_REVIEWERS` | Los reviewers del formulario, como `Nombre:IDdeSlack` o `Nombre:IDdeSlack:loginDeGitHub` separados por coma. Con el login, el pedido también lo asigna como reviewer en GitHub | `Ana:U01:ana-gh,Beto:U02` |
 | `GH_PR_STATUS_SLACK_TOKEN` | Token de usuario de Slack (`xoxp-…`) con `channels:history` y `groups:history`, para ubicar el pedido de review y contar sus respuestas, y `canvases:write` para el canvas | `xoxp-…` |
 | `GH_PR_STATUS_REVIEW_CHANNELS` | Los canales del formulario, igual; el primero queda preseleccionado | `team-prs:C0123456789` |
+| `GH_PR_STATUS_SLACK_APP_TOKEN` | Token de nivel de app (`xapp-…`, scope `connections:write`) de una app de Slack con Socket Mode, para escuchar en vivo los canales de review (ver [Revisiones](#revisiones)) | `xapp-…` |
+| `GH_PR_STATUS_SLACK_BOT_TOKEN` | Token del bot de esa app (`xoxb-…`) con `channels:history`, `channels:read` y `users:read`, para leer el historial de los canales de review | `xoxb-…` |
 | `GH_PR_STATUS_SLACK_TEAM` | ID del workspace de Slack (`T…`, aparece en `app.slack.com/client/<id>/…`). Con él el canal se abre directo en la app de Slack; sin él pasa por el navegador | `T0123456789` |
 
 Los proyectos de GCP solo sirven para saber en qué ambiente falló un deploy cuando el
@@ -277,6 +279,29 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
 | `cmd-2` | pestaña Mergeadas |
 | `cmd-q` | sale |
 
+### Revisiones
+
+El botón **Revisiones N/M** de arriba cuenta los pedidos de review de Slack sin aprobar: N los
+que enviaste y M los que esperan tu respuesta. Abre una ventana aparte con dos pestañas:
+
+- **Pendientes**: «Esperan mi respuesta» y «Enviadas por mí», con la urgencia, quién, hace
+  cuánto, el comentario y un botón por PR. Clic en la fila abre el mensaje en Slack, donde está
+  el botón «Aprobar».
+- **Aprobadas**: todas las aprobadas, por día y hora de aprobación, como Mergeadas.
+
+La app lee los mensajes que publican los workflows «Solicitar Review» v2 y v3 en los canales de
+`GH_PR_STATUS_REVIEW_CHANNELS`, y da por aprobado un pedido cuando el mensaje dice
+«X clicked *Aprobar*». Guarda solo los pedidos en que eres el requester o el reviewer
+(`GH_PR_STATUS_SLACK_USER`), en `reviews.sqlite`.
+
+Necesita una app de Slack propia con Socket Mode, invitada a cada canal con `/invite`, y sus
+dos tokens en Ajustes (`GH_PR_STATUS_SLACK_APP_TOKEN` y `GH_PR_STATUS_SLACK_BOT_TOKEN`). Con
+Socket Mode la app abre la conexión hacia Slack, así que no hace falta un servidor ni una URL
+pública. Al abrirse, y cada vez que se reconecta, se pone al día con el historial: la primera
+vez lee 7 días, y después desde el último mensaje visto o desde el pedido pendiente más antiguo,
+porque su «Aprobar» pudo llegar con la app cerrada. La ventana dice si está en vivo, si se
+está poniendo al día o qué falló, y nombra los canales donde falta invitar a la app.
+
 ### Notificaciones
 
 Solo avisan los cambios que ocurren con la app abierta: la primera carga marca el punto
@@ -367,6 +392,9 @@ cargo clippy --all-targets
 | `src/review.rs` | El pedido de review por el webhook del workflow de Slack y su configuración |
 | `src/review_view.rs` | La ventana del formulario de review |
 | `src/text_input.rs` | El campo de texto con cursor, selección e IME, adaptado del ejemplo de GPUI |
+| `src/slack_reviews.rs` | Los pedidos de «Solicitar Review» v2 y v3: leerlos del texto, su «Aprobar», guardarlos y ponerse al día con el historial |
+| `src/slack_socket.rs` | El hilo que escucha los canales de review por Socket Mode y se reconecta |
+| `src/reviews_view.rs` | La ventana de Revisiones: pendientes y aprobadas |
 | `src/slack.rs` | Lectura de Slack con el token de usuario: el mensaje del pedido y sus respuestas |
 | `src/stack.rs` | Stacks de PRs (base sobre la rama de otro) y gemelas [MASTER]/[DEV] |
 | `src/status.rs` | En qué grupo cae un PR, sus badges y el "hace N min" |
