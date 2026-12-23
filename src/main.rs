@@ -86,9 +86,9 @@ const AGENT_HEIGHT: f32 = 0.45;
 /// How short the agent's panel can get, and how much room it leaves the PRs.
 const AGENT_MIN: f32 = 120.;
 const PRS_MIN: f32 = 160.;
-/// The window's height outside the PRs and the panel: its padding, the gap
-/// and the shortcuts line at the bottom.
-const WINDOW_CHROME: f32 = 2. * 16. + 12. + 16.;
+/// The window's height outside the PRs and the panel: its padding, and the
+/// tabs above the PRs with the gap under them.
+const WINDOW_CHROME: f32 = 2. * 16. + 36. + 12.;
 
 /// How often the lists reload without being asked. Each reload is one GraphQL
 /// call per tab, one or two points of GitHub's 5,000-point hourly budget.
@@ -300,6 +300,15 @@ impl Render for ScrollThumb {
     }
 }
 
+/// What the sidebar's scrollbar thumb carries while dragged.
+struct SidebarThumb;
+
+impl Render for SidebarThumb {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
 /// What the board carries while its empty space is dragged to pan it.
 struct PanBoard;
 
@@ -480,6 +489,14 @@ struct Root {
     threads_open: HashSet<String>,
     /// Where the board is scrolled to, for its scrollbar.
     board_scroll: gpui::ScrollHandle,
+    /// Where the sidebar's groups are scrolled to, for their scrollbar.
+    sidebar_scroll: gpui::ScrollHandle,
+    /// The groups' height and overflow as last drawn, to redraw the
+    /// scrollbar when a layout changes them.
+    sidebar_metrics: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    /// Where the sidebar's thumb was grabbed: the cursor's y and the scroll
+    /// offset then.
+    sidebar_grab: Option<(f32, f32)>,
     /// Whether the scrollbar's thumb is being dragged; hover doesn't count
     /// during a drag, and the bar must not vanish under the cursor.
     board_dragging: bool,
@@ -532,6 +549,9 @@ impl Root {
             agent_height: None,
             threads_open: HashSet::new(),
             board_scroll: gpui::ScrollHandle::new(),
+            sidebar_scroll: gpui::ScrollHandle::new(),
+            sidebar_metrics: Default::default(),
+            sidebar_grab: None,
             board_dragging: false,
             pan_from: None,
             review_asked: HashMap::new(),
@@ -2876,7 +2896,9 @@ impl Root {
             .gap_1()
             .flex_1()
             .min_h(px(0.))
+            .pr(px(SCROLLBAR_HEIGHT + 4.))
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .child(self.owner_picker(window, cx))
             .child(sidebar_heading("REVISIONES"))
             .child(self.review_entry(reviews_view::List::Waiting, waiting, true, cx))
@@ -2944,8 +2966,100 @@ impl Root {
             .gap_2()
             .w(px(self.sidebar_width))
             .flex_shrink_0()
-            .child(groups)
+            .child(
+                div()
+                    .id("sidebar-frame")
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .on_drag_move(cx.listener(
+                        |this, event: &gpui::DragMoveEvent<SidebarThumb>, _window, cx| {
+                            this.scroll_sidebar_to(event.event.position.y, event.bounds, cx)
+                        },
+                    ))
+                    .child(groups)
+                    .child(self.sidebar_scrollbar(cx)),
+            )
             .child(self.sidebar_foot(cx))
+    }
+
+    /// The scrollbar is drawn from the layout before this one, so once this
+    /// one is done, redraw if the groups' height or overflow changed.
+    fn watch_sidebar_metrics(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.sidebar_scroll.clone();
+        let seen = self.sidebar_metrics.clone();
+        let view = cx.entity_id();
+        window.on_next_frame(move |_, cx| {
+            let metrics = (
+                f32::from(handle.bounds().size.height),
+                f32::from(handle.max_offset().height),
+            );
+            if seen.replace(metrics) != metrics {
+                cx.notify(view);
+            }
+        });
+    }
+
+    /// A thin vertical scrollbar beside the groups, shown whenever they
+    /// don't fit. Dragging the thumb scrolls.
+    fn sidebar_scrollbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = f32::from(self.sidebar_scroll.bounds().size.height);
+        let content = viewport + f32::from(self.sidebar_scroll.max_offset().height);
+        let scrolled = (-f32::from(self.sidebar_scroll.offset().y)).max(0.);
+        let needed = content > viewport + 1.;
+
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(px(SCROLLBAR_HEIGHT))
+            .rounded_full()
+            .when(needed, |this| {
+                this.bg(rgb(theme::MANTLE)).child(
+                    div()
+                        .id("sidebar-thumb")
+                        .absolute()
+                        .left_0()
+                        .w_full()
+                        .top(gpui::relative(scrolled / content))
+                        .h(gpui::relative(viewport / content))
+                        .rounded_full()
+                        .bg(rgb(theme::SURFACE_ACTIVE))
+                        .hover(|style| style.bg(rgb(theme::MUTED)))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                                let offset = -f32::from(this.sidebar_scroll.offset().y);
+                                this.sidebar_grab = Some((f32::from(event.position.y), offset));
+                            }),
+                        )
+                        .on_drag(SidebarThumb, |_, _, _, cx| cx.new(|_| SidebarThumb)),
+                )
+            })
+    }
+
+    /// Scrolls the groups along with a drag of their thumb over `frame`, the
+    /// groups' frame, keeping the point where it was grabbed under the
+    /// cursor.
+    fn scroll_sidebar_to(&mut self, cursor: Pixels, frame: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let viewport = f32::from(self.sidebar_scroll.bounds().size.height);
+        let content = viewport + f32::from(self.sidebar_scroll.max_offset().height);
+        let track = f32::from(frame.size.height);
+        let Some((from_y, from_offset)) = self.sidebar_grab else {
+            return;
+        };
+        if content <= viewport || track <= 0. {
+            return;
+        }
+        let offset = (from_offset + (f32::from(cursor) - from_y) * content / track)
+            .clamp(0., content - viewport);
+        self.sidebar_scroll
+            .set_offset(Point::new(px(0.), px(-offset)));
+        cx.notify();
     }
 
     /// One of the sidebar's Slack review lists, with how many it holds;
@@ -3595,6 +3709,7 @@ impl Root {
 
     fn stop_dragging(&mut self, cx: &mut Context<Self>) {
         self.pan_from = None;
+        self.sidebar_grab = None;
         if self.board_dragging {
             self.board_dragging = false;
             cx.notify();
@@ -4750,6 +4865,7 @@ impl Focusable for Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_sidebar_metrics(window, cx);
         div()
             .key_context("Root")
             .track_focus(&self.focus_handle)
@@ -4775,56 +4891,59 @@ impl Render for Root {
             .text_color(rgb(theme::TEXT))
             .child(
                 div()
-                    .id("workspace")
+                    .id("columns")
                     .flex()
-                    .flex_col()
                     .flex_1()
                     .min_h(px(0.))
                     .on_drag_move(cx.listener(
-                        |this, event: &gpui::DragMoveEvent<ResizeAgent>, _window, cx| {
-                            this.resize_agent(event.event.position.y, event.bounds, cx)
+                        |this, event: &gpui::DragMoveEvent<ResizeSidebar>, _window, cx| {
+                            this.resize_sidebar(event.event.position.x, event.bounds.left(), cx)
                         },
                     ))
-                    .on_drop(cx.listener(|this, _: &ResizeAgent, _window, cx| {
-                        if let Some(height) = this.agent_height {
-                            this.save(cx, move || folders::save_agent_height(height));
-                        }
+                    .on_drop(cx.listener(|this, _: &ResizeSidebar, _window, cx| {
+                        let width = this.sidebar_width;
+                        this.save(cx, move || folders::save_sidebar_width(width));
                     }))
+                    .child(self.sidebar(window, cx))
+                    .child(self.sidebar_handle())
                     .child(
+                        // The PRs and, under them, the agent's panel: the
+                        // sidebar keeps the window's whole height.
                         div()
-                            .id("columns")
+                            .id("workspace")
                             .flex()
+                            .flex_col()
                             .flex_1()
+                            .min_w(px(0.))
                             .min_h(px(0.))
                             .on_drag_move(cx.listener(
-                                |this, event: &gpui::DragMoveEvent<ResizeSidebar>, _window, cx| {
-                                    this.resize_sidebar(
-                                        event.event.position.x,
-                                        event.bounds.left(),
-                                        cx,
-                                    )
+                                |this, event: &gpui::DragMoveEvent<ResizeAgent>, _window, cx| {
+                                    this.resize_agent(event.event.position.y, event.bounds, cx)
                                 },
                             ))
-                            .on_drop(cx.listener(|this, _: &ResizeSidebar, _window, cx| {
-                                let width = this.sidebar_width;
-                                this.save(cx, move || folders::save_sidebar_width(width));
+                            .on_drop(cx.listener(|this, _: &ResizeAgent, _window, cx| {
+                                if let Some(height) = this.agent_height {
+                                    this.save(cx, move || folders::save_agent_height(height));
+                                }
                             }))
-                            .child(self.sidebar(window, cx))
-                            .child(self.sidebar_handle())
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .gap_3()
                                     .flex_1()
-                                    .min_w(px(0.))
-                                    .child(self.header(cx))
+                                    .min_h(px(0.))
+                                    // A review list has its own title, and
+                                    // the PR tabs don't apply to it.
+                                    .when(!matches!(self.tab, Tab::Reviews(_)), |this| {
+                                        this.child(self.header(cx))
+                                    })
                                     .child(self.body(cx)),
-                            ),
-                    )
-                    .when_some(self.session_panel(window, cx), |this, panel| {
-                        this.child(self.agent_handle()).child(panel)
-                    }),
+                            )
+                            .when_some(self.session_panel(window, cx), |this, panel| {
+                                this.child(self.agent_handle()).child(panel)
+                            }),
+                    ),
             )
             .when_some(self.menu.as_ref(), |this, menu| {
                 this.child(self.menu(menu, cx))
