@@ -670,9 +670,8 @@ impl Root {
     /// each group's agents back in their conversations, one after another,
     /// with the tab each group showed and the panel as it was.
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A copy run from the repo shares the installed app's files: it
-        // neither restores the agents, which the installed app runs, nor
-        // saves over where that one was left.
+        // A repo build shares the installed app's files: it neither restores
+        // nor saves the session.
         if !installed() {
             return;
         }
@@ -740,14 +739,28 @@ impl Root {
                     cx.background_executor().timer(RESTORE_TICK).await;
                 }
                 this.update_in(cx, |this, window, cx| {
-                    // One the user opened meanwhile already holds its place.
-                    let taken = this.group_agents(agent.group).any(|session| {
-                        session.nth == agent.nth
-                            || session.conversation.as_ref() == Some(&agent.conversation)
-                    });
-                    if this.folders.get(agent.group).is_some() && !taken {
+                    // One the user opened meanwhile may already run it, or
+                    // hold its number.
+                    let running = this
+                        .group_agents(agent.group)
+                        .any(|session| session.conversation.as_ref() == Some(&agent.conversation));
+                    let nth = if this
+                        .group_agents(agent.group)
+                        .any(|session| session.nth == agent.nth)
+                    {
+                        (1..)
+                            .find(|nth| {
+                                !this
+                                    .group_agents(agent.group)
+                                    .any(|session| session.nth == *nth)
+                            })
+                            .unwrap_or(agent.nth)
+                    } else {
+                        agent.nth
+                    };
+                    if this.folders.get(agent.group).is_some() && !running {
                         let launch = Launch::Restore {
-                            nth: agent.nth,
+                            nth,
                             conversation: agent.conversation,
                         };
                         this.start_agent(
@@ -773,7 +786,7 @@ impl Root {
                 for agent in saved.agents.iter().filter(|agent| agent.shown) {
                     let id = this
                         .group_agents(agent.group)
-                        .find(|session| session.nth == agent.nth)
+                        .find(|session| session.conversation.as_ref() == Some(&agent.conversation))
                         .map(|session| session.id);
                     if let Some(id) = id {
                         this.active.insert(Filter::Folder(agent.group), id);
