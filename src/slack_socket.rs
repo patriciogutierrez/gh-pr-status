@@ -69,7 +69,12 @@ pub fn start() {
         thread::Builder::new()
             .name("slack-socket".to_string())
             .spawn(run)
-            .ok();
+            .err()
+            .inspect(|error| {
+                set_status(Status::Failed(format!(
+                    "No se pudo iniciar la escucha de Slack: {error}"
+                )))
+            });
     });
 }
 
@@ -120,23 +125,11 @@ fn run() {
     }
 }
 
-/// Catches up, then listens until Slack closes the connection (`Ok`, to
+/// Connects, catches up, then listens until Slack closes the connection (`Ok`, to
 /// reconnect right away) or it breaks.
 fn listen(config: &Config, retry: &mut Duration) -> Result<(), String> {
-    set_status(Status::CatchingUp);
-    let outside: Vec<String> =
-        slack_reviews::catch_up(&config.bot_token, &config.channels, &config.me, now())?
-            .into_iter()
-            .map(|id| {
-                config
-                    .names
-                    .iter()
-                    .find(|(known, _)| *known == id)
-                    .map_or(id.clone(), |(_, name)| name.clone())
-            })
-            .collect();
-    changed();
-
+    // Connected before catching up, so what is posted during the catch-up
+    // waits in the socket instead of falling between the two.
     let opened = slack::post(&config.app_token, "apps.connections.open", &json!({}))?;
     let url = opened["url"]
         .as_str()
@@ -172,9 +165,10 @@ fn listen(config: &Config, retry: &mut Duration) -> Result<(), String> {
         match envelope["type"].as_str() {
             Some("hello") => {
                 *retry = RETRY_FIRST;
-                set_status(Status::Live {
-                    outside: outside.clone(),
-                });
+                set_status(Status::CatchingUp);
+                let outside = catch_up(config)?;
+                changed();
+                set_status(Status::Live { outside });
             }
             Some("disconnect") => return Ok(()),
             Some("events_api") => {
@@ -199,6 +193,22 @@ fn listen(config: &Config, retry: &mut Duration) -> Result<(), String> {
             _ => {}
         }
     }
+}
+
+/// Reads the history the connection missed; returns the names of the
+/// review channels the bot can't read.
+fn catch_up(config: &Config) -> Result<Vec<String>, String> {
+    let outside = slack_reviews::catch_up(&config.bot_token, &config.channels, &config.me, now())?;
+    Ok(outside
+        .into_iter()
+        .map(|id| {
+            config
+                .names
+                .iter()
+                .find(|(known, _)| *known == id)
+                .map_or(id.clone(), |(_, name)| name.clone())
+        })
+        .collect())
 }
 
 /// Makes reads give up after `QUIET`, so a dead connection is noticed.
