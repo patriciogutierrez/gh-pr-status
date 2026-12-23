@@ -491,6 +491,12 @@ struct Root {
     board_scroll: gpui::ScrollHandle,
     /// Where the sidebar's groups are scrolled to, for their scrollbar.
     sidebar_scroll: gpui::ScrollHandle,
+    /// The groups' height and overflow as last drawn, to redraw the
+    /// scrollbar when a layout changes them.
+    sidebar_metrics: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    /// Where the sidebar's thumb was grabbed: the cursor's y and the scroll
+    /// offset then.
+    sidebar_grab: Option<(f32, f32)>,
     /// Whether the scrollbar's thumb is being dragged; hover doesn't count
     /// during a drag, and the bar must not vanish under the cursor.
     board_dragging: bool,
@@ -544,6 +550,8 @@ impl Root {
             threads_open: HashSet::new(),
             board_scroll: gpui::ScrollHandle::new(),
             sidebar_scroll: gpui::ScrollHandle::new(),
+            sidebar_metrics: Default::default(),
+            sidebar_grab: None,
             board_dragging: false,
             pan_from: None,
             review_asked: HashMap::new(),
@@ -2966,23 +2974,37 @@ impl Root {
                     .flex_col()
                     .flex_1()
                     .min_h(px(0.))
-                    // The thumb is drawn from the scroll offset, so it must
-                    // move with the wheel.
-                    .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                     .on_drag_move(cx.listener(
                         |this, event: &gpui::DragMoveEvent<SidebarThumb>, _window, cx| {
                             this.scroll_sidebar_to(event.event.position.y, event.bounds, cx)
                         },
                     ))
                     .child(groups)
-                    .child(self.sidebar_scrollbar()),
+                    .child(self.sidebar_scrollbar(cx)),
             )
             .child(self.sidebar_foot(cx))
     }
 
+    /// The scrollbar is drawn from the layout before this one, so once this
+    /// one is done, redraw if the groups' height or overflow changed.
+    fn watch_sidebar_metrics(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.sidebar_scroll.clone();
+        let seen = self.sidebar_metrics.clone();
+        let view = cx.entity_id();
+        window.on_next_frame(move |_, cx| {
+            let metrics = (
+                f32::from(handle.bounds().size.height),
+                f32::from(handle.max_offset().height),
+            );
+            if seen.replace(metrics) != metrics {
+                cx.notify(view);
+            }
+        });
+    }
+
     /// A thin vertical scrollbar beside the groups, shown whenever they
     /// don't fit. Dragging the thumb scrolls.
-    fn sidebar_scrollbar(&self) -> impl IntoElement {
+    fn sidebar_scrollbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = f32::from(self.sidebar_scroll.bounds().size.height);
         let content = viewport + f32::from(self.sidebar_scroll.max_offset().height);
         let scrolled = (-f32::from(self.sidebar_scroll.offset().y)).max(0.);
@@ -3008,22 +3030,33 @@ impl Root {
                         .bg(rgb(theme::SURFACE_ACTIVE))
                         .hover(|style| style.bg(rgb(theme::MUTED)))
                         .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                                let offset = -f32::from(this.sidebar_scroll.offset().y);
+                                this.sidebar_grab = Some((f32::from(event.position.y), offset));
+                            }),
+                        )
                         .on_drag(SidebarThumb, |_, _, _, cx| cx.new(|_| SidebarThumb)),
                 )
             })
     }
 
-    /// Scrolls the groups so the thumb's middle sits under the cursor, from
-    /// a drag over `frame`, the groups' frame.
+    /// Scrolls the groups along with a drag of their thumb over `frame`, the
+    /// groups' frame, keeping the point where it was grabbed under the
+    /// cursor.
     fn scroll_sidebar_to(&mut self, cursor: Pixels, frame: Bounds<Pixels>, cx: &mut Context<Self>) {
         let viewport = f32::from(self.sidebar_scroll.bounds().size.height);
         let content = viewport + f32::from(self.sidebar_scroll.max_offset().height);
         let track = f32::from(frame.size.height);
+        let Some((from_y, from_offset)) = self.sidebar_grab else {
+            return;
+        };
         if content <= viewport || track <= 0. {
             return;
         }
-        let along = (f32::from(cursor - frame.top()) / track).clamp(0., 1.);
-        let offset = (along * content - viewport / 2.).clamp(0., content - viewport);
+        let offset = (from_offset + (f32::from(cursor) - from_y) * content / track)
+            .clamp(0., content - viewport);
         self.sidebar_scroll
             .set_offset(Point::new(px(0.), px(-offset)));
         cx.notify();
@@ -3676,6 +3709,7 @@ impl Root {
 
     fn stop_dragging(&mut self, cx: &mut Context<Self>) {
         self.pan_from = None;
+        self.sidebar_grab = None;
         if self.board_dragging {
             self.board_dragging = false;
             cx.notify();
@@ -4831,6 +4865,7 @@ impl Focusable for Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_sidebar_metrics(window, cx);
         div()
             .key_context("Root")
             .track_focus(&self.focus_handle)
