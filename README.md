@@ -147,10 +147,10 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   abierta, que se cierra al tomar), y con la barra que
   aparece abajo al pasar el mouse, cuyo pulgar se puede arrastrar.
 - **Un agente por grupo**, en un panel bajo los PRs, a lo ancho de la ventana. Con un grupo elegido, el
-  botón **Agente** (o clic derecho → «Abrir agente») abre una terminal con
+  botón **Agentes** al pie de la barra lateral (o clic derecho → «Abrir agente») abre una terminal con
   `claude --add-dir ~/code` en la carpeta del grupo, para conversar qué hay que hacer y en qué
   repos; vuelve a la conversación anterior del grupo si la hay (`--continue`). El mismo botón
-  («Ocultar panel») lo oculta, y las sesiones siguen corriendo hasta cerrar la app. Un grupo
+  lo oculta o lo vuelve a mostrar, y dice cuántos agentes del grupo corren, y las sesiones siguen corriendo hasta cerrar la app. Un grupo
   puede tener **varios agentes a la vez**: con uno corriendo, «+ Agente» en el panel (o clic
   derecho → «Nuevo agente») abre otra pestaña («Agente 2 · …») en la misma carpeta, con una
   conversación nueva. «Pedir al agente» le escribe al agente que tienes a la vista, o si no al
@@ -283,13 +283,16 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
 
 ### Revisiones
 
-El botón **Revisiones N/M** de arriba cuenta los pedidos de review de Slack sin aprobar: N los
-que enviaste y M los que esperan tu respuesta. Abre una ventana aparte con dos pestañas:
+La sección **Revisiones**, arriba en la barra lateral, cuenta los pedidos de review de Slack y
+los muestra en la ventana principal al elegirlos:
 
-- **Pendientes**: «Esperan mi respuesta» y «Enviadas por mí», con la urgencia, quién, hace
-  cuánto, el comentario y un botón por PR. Clic en la fila abre el mensaje en Slack, donde está
-  el botón «Aprobar».
+- **Esperan mi respuesta**, con el número en azul cuando hay alguno, y **Enviadas sin
+  aprobar**: la urgencia, quién, hace cuánto, el comentario y un botón por PR. Clic en la fila
+  abre el mensaje en Slack, donde está el botón «Aprobar».
 - **Aprobadas**: todas las aprobadas, por día y hora de aprobación, como Mergeadas.
+
+Elegir un grupo, «Mis PRs» o «Mergeadas» vuelve a los PRs. Junto al título de la lista se ve si
+la conexión con Slack está en vivo.
 
 La app lee los mensajes que publican los workflows «Solicitar Review» v2 y v3 en los canales de
 `GH_PR_STATUS_REVIEW_CHANNELS`, y da por aprobado un pedido cuando el mensaje dice
@@ -396,12 +399,12 @@ cargo clippy --all-targets
 | `src/text_input.rs` | El campo de texto con cursor, selección e IME, adaptado del ejemplo de GPUI |
 | `src/slack_reviews.rs` | Los pedidos de «Solicitar Review» v2 y v3: leerlos del texto, su «Aprobar», guardarlos y ponerse al día con el historial |
 | `src/slack_socket.rs` | El hilo que escucha los canales de review por Socket Mode y se reconecta |
-| `src/reviews_view.rs` | La ventana de Revisiones: pendientes y aprobadas |
+| `src/reviews_view.rs` | Las listas de Revisiones: esperan mi respuesta, enviadas y aprobadas |
 | `src/slack.rs` | Lectura de Slack con el token de usuario: el mensaje del pedido y sus respuestas |
 | `src/stack.rs` | Stacks de PRs (base sobre la rama de otro) y gemelas [MASTER]/[DEV] |
 | `src/status.rs` | En qué grupo cae un PR, sus badges y el "hace N min" |
 | `src/ui.rs` | Botones, pestañas, el pill de la acción y los badges del pipeline |
-| `src/theme.rs` | Colores (Catppuccin Mocha) |
+| `src/theme.rs` | Colores (Grafito: gris neutro con un acento azul) |
 | `scripts/bundle.sh` | Compila en release y arma el `.app` |
 
 ## Licencia
