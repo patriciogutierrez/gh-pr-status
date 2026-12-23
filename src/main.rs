@@ -861,6 +861,12 @@ impl Root {
                 }) {
                     Ok((dir, started)) => {
                         let terminal = cx.new(|cx| terminal::Terminal::new(started, cx));
+                        // The group may have been deleted while this started.
+                        if this.folders.get(root).is_none() {
+                            terminal.read(cx).close();
+                            cx.notify();
+                            return;
+                        }
                         let id = this.add_session(
                             replaced,
                             NewSession {
@@ -989,6 +995,8 @@ impl Root {
                 match started {
                     Ok((dir, started)) => {
                         let terminal = cx.new(|cx| terminal::Terminal::new(started, cx));
+                        // The group may have been deleted while this started.
+                        let group = group.filter(|id| this.folders.get(*id).is_some());
                         let id = this.add_session(
                             replaced,
                             NewSession {
@@ -2269,8 +2277,42 @@ impl Root {
         }
     }
 
-    /// Removes the group and its subgroups; their PRs go back to "Sin grupo".
-    fn delete_folder(&mut self, id: i64, cx: &mut Context<Self>) {
+    /// Removes the group, asking first if that would stop a Claude session
+    /// that is working.
+    fn delete_folder(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.folders.get(id) else {
+            return;
+        };
+        let working = self.sessions.iter().any(|session| {
+            session.group == Some(id)
+                && session.terminal.read(cx).state() == terminal::AgentState::Working
+        });
+        if !working {
+            self.remove_folder(id, window, cx);
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("¿Eliminar el grupo {}?", folder.name),
+            Some("Claude está trabajando en este grupo. Al eliminarlo se cierran sus agentes y terminales."),
+            &[
+                gpui::PromptButton::Other("Eliminar".into()),
+                gpui::PromptButton::Cancel("Cancelar".into()),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update_in(cx, |this, window, cx| this.remove_folder(id, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Removes the group and its subgroups, and ends its terminals; their PRs
+    /// go back to "Sin grupo".
+    fn remove_folder(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let parent = self.folders.get(id).and_then(|folder| folder.parent);
         let gone: HashSet<i64> = self
             .folders
@@ -2289,6 +2331,15 @@ impl Root {
             && gone.contains(&selected)
         {
             self.filter = Filter::All;
+        }
+        let ended: Vec<u64> = self
+            .sessions
+            .iter()
+            .filter(|session| session.group.is_some_and(|group| gone.contains(&group)))
+            .map(|session| session.id)
+            .collect();
+        for session in ended {
+            self.close_session(session, window, cx);
         }
         self.save(cx, move || folders::delete(id));
         if let Some(parent) = parent {
@@ -2606,7 +2657,7 @@ impl Root {
                         (false, true) => "Eliminar grupo y subgrupos",
                         (false, false) => "Eliminar grupo",
                     },
-                    cx.listener(move |this, _event, _window, cx| this.delete_folder(id, cx)),
+                    cx.listener(move |this, _event, window, cx| this.delete_folder(id, window, cx)),
                 ));
                 items
             }

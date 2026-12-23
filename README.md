@@ -197,7 +197,8 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   `subgrupos.md` con el número de cada uno, y el agente marca cada rama con el subgrupo al que
   pertenece, así sus PRs caen ahí. Los repos se buscan en `~/code`, o en la
   carpeta de repos de Ajustes. La primera vez, Claude Code pregunta si confías en la carpeta
-  del grupo. Al eliminar un grupo, su carpeta queda en disco.
+  del grupo. Al eliminar un grupo se cierran sus agentes y terminales (si Claude está
+  trabajando, la app pregunta antes) y su carpeta queda en disco. Su número no se vuelve a usar.
 - Cada fila lleva en color su **siguiente acción**: lo primero que la traba (deploy fallido,
   conflictos, CI roja, cambios pedidos), si no lo que espera (CI, review de alguien, GitHub) y
   si no «Mergear». Es el único rótulo con color de la fila. Cuando es algo que un agente puede
