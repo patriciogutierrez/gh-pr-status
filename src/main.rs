@@ -408,6 +408,8 @@ impl Feed {
 enum Tab {
     Mine,
     Merged,
+    /// One of the sidebar's Slack review lists.
+    Reviews(reviews_view::List),
 }
 
 /// The merged PRs as stored locally, and how the last sync went.
@@ -489,9 +491,8 @@ struct Root {
     /// A review link that came before the user's PRs first loaded, opened
     /// once they do.
     pending_review: Option<(String, review::Prefill)>,
-    /// The Slack review requests not yet approved: the ones the user sent,
-    /// and the ones waiting on the user.
-    slack_pending: (usize, usize),
+    /// The Slack review requests that involve the user; `None` until read.
+    slack_reviews: Option<Result<slack_reviews::Reviews, String>>,
     /// The [`slack_socket::version`] they were counted at.
     slack_version: Option<u64>,
     /// What the Dock icon's badge shows, so it is only set when it changes.
@@ -535,7 +536,7 @@ impl Root {
             pan_from: None,
             review_asked: HashMap::new(),
             pending_review: None,
-            slack_pending: (0, 0),
+            slack_reviews: None,
             slack_version: None,
             badge: 0,
             opening_control: false,
@@ -566,26 +567,12 @@ impl Root {
                 .await;
 
             this.update(cx, |this, cx| {
-                match result {
-                    Ok(reviews) => {
-                        let me = settings::get(settings::SLACK_USER).unwrap_or_default();
-                        this.slack_pending = (
-                            reviews.sent_pending(&me).count(),
-                            reviews.waiting_on(&me).count(),
-                        );
-                    }
-                    Err(error) => this.folders_error = Some(error),
-                }
+                this.slack_reviews = Some(result);
                 cx.notify();
             })
             .ok();
         })
         .detach();
-    }
-
-    fn open_reviews(&mut self, cx: &mut Context<Self>) {
-        self.folders_error = reviews_view::open(cx).err();
-        cx.notify();
     }
 
     fn load_review_asked(cx: &mut Context<Self>) {
@@ -765,7 +752,7 @@ impl Root {
         self.with_agent(root, window, cx, |_, _, _| {});
     }
 
-    /// The header's button: hides the panel, shows it again, or starts the
+    /// The sidebar foot's Agentes button: hides the panel, shows it again, or starts the
     /// selected group's agent when the group has no terminal yet.
     fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown_session().is_some() {
@@ -1367,17 +1354,7 @@ impl Root {
                                 .text_xs()
                                 .text_color(rgb(theme::MUTED))
                                 .child(caption),
-                        )
-                        .child(ui::button(
-                            "agent-close",
-                            "Ocultar",
-                            true,
-                            cx.listener(|this, _event, window, cx| {
-                                this.panel_open = false;
-                                window.focus(&this.focus_handle);
-                                cx.notify();
-                            }),
-                        )),
+                        ),
                 )
                 .child(div().flex_1().min_h(px(0.)).child(shown.terminal.clone())),
         )
@@ -2062,7 +2039,7 @@ impl Root {
             })
     }
 
-    /// What the header's panel button says, if the selection has anything
+    /// What the sidebar foot's Agentes button says, if the selection has anything
     /// to show in the panel.
     fn panel_button(&self) -> Option<&'static str> {
         if self.opening_agent.is_some() {
@@ -2236,6 +2213,9 @@ impl Root {
 
     fn select(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
+        if matches!(self.tab, Tab::Reviews(_)) {
+            self.tab = Tab::Mine;
+        }
         cx.notify();
     }
 
@@ -2880,23 +2860,30 @@ impl Root {
         }
         let new_name = editing(&|target| matches!(target, Editing::New { parent: None, .. }));
 
-        div()
+        let me = settings::get(settings::SLACK_USER).unwrap_or_default();
+        let (waiting, sent, approved) = match &self.slack_reviews {
+            Some(Ok(reviews)) => (
+                reviews.waiting_on(&me).count(),
+                reviews.sent_pending(&me).count(),
+                reviews.approved().len(),
+            ),
+            _ => (0, 0, 0),
+        };
+        let groups = div()
             .id("sidebar")
             .flex()
             .flex_col()
             .gap_1()
-            .w(px(self.sidebar_width))
-            .flex_shrink_0()
+            .flex_1()
+            .min_h(px(0.))
             .overflow_y_scroll()
             .child(self.owner_picker(window, cx))
-            .child(
-                div()
-                    .px_2()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(rgb(theme::MUTED))
-                    .child("GRUPOS"),
-            )
+            .child(sidebar_heading("REVISIONES"))
+            .child(self.review_entry(reviews_view::List::Waiting, waiting, true, cx))
+            .child(self.review_entry(reviews_view::List::Sent, sent, false, cx))
+            .child(self.review_entry(reviews_view::List::Approved, approved, false, cx))
+            .child(div().h(px(10.)))
+            .child(sidebar_heading("GRUPOS"))
             .child(self.sidebar_entry("Todos".to_string(), open.len(), Filter::All, window, cx))
             .child(
                 self.sidebar_entry("Sin grupo".to_string(), loose, Filter::Loose, window, cx)
@@ -2949,7 +2936,141 @@ impl Root {
                         .text_color(rgb(theme::RED))
                         .child(error),
                 )
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(self.sidebar_width))
+            .flex_shrink_0()
+            .child(groups)
+            .child(self.sidebar_foot(cx))
+    }
+
+    /// One of the sidebar's Slack review lists, with how many it holds;
+    /// `emphasized` paints a count above zero in the accent.
+    fn review_entry(
+        &self,
+        list: reviews_view::List,
+        count: usize,
+        emphasized: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.tab == Tab::Reviews(list);
+        let loud = emphasized && count > 0;
+        div()
+            .id(SharedString::from(format!("reviews-{list:?}")))
+            .flex()
+            .gap_2()
+            .items_center()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .text_sm()
+            .cursor_pointer()
+            .when(selected, |this| this.bg(rgb(theme::SURFACE)))
+            .text_color(rgb(if selected {
+                theme::TEXT
+            } else {
+                theme::SUBTEXT
+            }))
+            .hover(|style| style.bg(rgb(theme::SURFACE_HOVER)))
+            .on_click(
+                cx.listener(move |this, _event, _window, cx| this.show(Tab::Reviews(list), cx)),
+            )
+            .child(div().flex_1().min_w(px(0.)).truncate().child(list.title()))
+            .child(
+                div()
+                    .px_2()
+                    .rounded_full()
+                    .text_xs()
+                    .when(loud, |this| {
+                        this.bg(rgb(theme::ACCENT))
+                            .text_color(rgb(theme::ON_ACCENT))
+                    })
+                    .when(!loud, |this| this.text_color(rgb(theme::MUTED)))
+                    .child(count.to_string()),
+            )
+    }
+
+    /// The sidebar's foot: the agents' panel switch, and when the PRs were
+    /// last read, which reads them again when clicked.
+    fn sidebar_foot(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let agents = self
+            .sessions
+            .iter()
+            .filter(|session| {
+                self.in_scope(session)
+                    && session.kind == SessionKind::Agent
+                    && session.state != terminal::AgentState::Ended
             })
+            .count();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(theme::BORDER))
+            .when_some(self.panel_button(), |this, label| {
+                let enabled = self.opening_agent.is_none();
+                this.child(
+                    div()
+                        .id("agent")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(theme::BORDER))
+                        .bg(rgb(theme::SURFACE))
+                        .text_sm()
+                        .when(enabled, |this| {
+                            this.cursor_pointer()
+                                .hover(|style| style.bg(rgb(theme::SURFACE_HOVER)))
+                                .on_click(cx.listener(|this, _event, window, cx| {
+                                    this.toggle_panel(window, cx)
+                                }))
+                        })
+                        .child(div().size(px(7.)).rounded_full().bg(rgb(if agents > 0 {
+                            theme::GREEN
+                        } else {
+                            theme::MUTED
+                        })))
+                        .child(div().flex_1().child(match agents {
+                            0 => "Agentes".to_string(),
+                            1 => "Agentes · 1 activo".to_string(),
+                            n => format!("Agentes · {n} activos"),
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::SUBTEXT))
+                                .child(label.to_lowercase()),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .id("refresh")
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_xs()
+                    .text_color(rgb(theme::MUTED))
+                    .truncate()
+                    .when(!self.refreshing(), |this| {
+                        this.cursor_pointer()
+                            .hover(|style| style.text_color(rgb(theme::TEXT)))
+                            .on_click(
+                                cx.listener(|this, _event, _window, cx| this.refresh(&Refresh, cx)),
+                            )
+                    })
+                    .child(format!("{} · cmd-R", self.freshness())),
+            )
     }
 
     /// The account the PRs are filtered to. Its options open right under it,
@@ -3090,12 +3211,13 @@ impl Root {
                     .map(|_| self.folders.collapsed.contains(&folder.id))
             });
         // A folded group stands in for its selected subgroup.
-        let selected = self.filter == filter
-            || matches!(
-                (fold, self.filter, folder),
-                (Some(Some(true)), Filter::Folder(selected), Some(id))
-                    if self.folders.get(selected).and_then(|folder| folder.parent) == Some(id)
-            );
+        let selected = !matches!(self.tab, Tab::Reviews(_))
+            && (self.filter == filter
+                || matches!(
+                    (fold, self.filter, folder),
+                    (Some(Some(true)), Filter::Folder(selected), Some(id))
+                        if self.folders.get(selected).and_then(|folder| folder.parent) == Some(id)
+                ));
         let label_width = self.sidebar_width
             - ENTRY_CHROME
             - indent
@@ -3199,6 +3321,15 @@ impl Root {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div().flex().items_center().gap_3().child(self.tabs(cx))
+    }
+
+    /// What the sidebar's foot says: when the PRs were last read, and any
+    /// deploys going.
+    fn freshness(&self) -> String {
+        if self.refreshing() {
+            return "Actualizando…".to_string();
+        }
         let mut caption = match (self.login(), self.mine.fetched_at) {
             (Some(_), Some(at)) => {
                 format!("actualizado {}", status::ago(at.elapsed().as_secs() as i64))
@@ -3212,48 +3343,7 @@ impl Root {
                 if deploying == 1 { "" } else { "s" }
             ));
         }
-
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(self.tabs(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_xs()
-                    .text_color(rgb(theme::MUTED))
-                    .child(caption),
-            )
-            .child(ui::button(
-                "reviews",
-                format!(
-                    "Revisiones {}/{}",
-                    self.slack_pending.0, self.slack_pending.1
-                ),
-                true,
-                cx.listener(|this, _event, _window, cx| this.open_reviews(cx)),
-            ))
-            .when_some(self.panel_button(), |this, label| {
-                this.child(ui::button(
-                    "agent",
-                    label,
-                    self.opening_agent.is_none(),
-                    cx.listener(|this, _event, window, cx| this.toggle_panel(window, cx)),
-                ))
-            })
-            .child(ui::button(
-                "refresh",
-                if self.refreshing() {
-                    "Actualizando…"
-                } else {
-                    "Actualizar"
-                },
-                !self.refreshing(),
-                cx.listener(|this, _event, _window, cx| this.refresh(&Refresh, cx)),
-            ))
+        caption
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3285,6 +3375,10 @@ impl Root {
     fn body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.tab == Tab::Merged {
             return self.merged_list(cx).into_any_element();
+        }
+        if let Tab::Reviews(list) = self.tab {
+            let me = settings::get(settings::SLACK_USER).unwrap_or_default();
+            return reviews_view::body(list, self.slack_reviews.as_ref(), &me);
         }
 
         match &self.mine.load {
@@ -4191,6 +4285,16 @@ fn drag_preview(
     cx.new(|_| DragPreview { title, at })
 }
 
+/// A section's name in the sidebar.
+fn sidebar_heading(name: &'static str) -> impl IntoElement {
+    div()
+        .px_2()
+        .pb_1()
+        .text_xs()
+        .text_color(rgb(theme::MUTED))
+        .child(name)
+}
+
 fn message(text: impl Into<SharedString>, color: u32) -> impl IntoElement {
     div()
         .p_4()
@@ -4687,41 +4791,44 @@ impl Render for Root {
                         }
                     }))
                     .child(
-                div()
-                    .id("columns")
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .on_drag_move(cx.listener(
-                        |this, event: &gpui::DragMoveEvent<ResizeSidebar>, _window, cx| {
-                            this.resize_sidebar(event.event.position.x, event.bounds.left(), cx)
-                        },
-                    ))
-                    .on_drop(cx.listener(|this, _: &ResizeSidebar, _window, cx| {
-                        let width = this.sidebar_width;
-                        this.save(cx, move || folders::save_sidebar_width(width));
-                    }))
-                    .child(self.sidebar(window, cx))
-                    .child(self.sidebar_handle())
-                    .child(
                         div()
+                            .id("columns")
                             .flex()
-                            .flex_col()
-                            .gap_3()
                             .flex_1()
-                            .min_w(px(0.))
-                            .child(self.header(cx))
-                            .child(self.body(cx)),
-                    ),
-            )
+                            .min_h(px(0.))
+                            .on_drag_move(cx.listener(
+                                |this, event: &gpui::DragMoveEvent<ResizeSidebar>, _window, cx| {
+                                    this.resize_sidebar(
+                                        event.event.position.x,
+                                        event.bounds.left(),
+                                        cx,
+                                    )
+                                },
+                            ))
+                            .on_drop(cx.listener(|this, _: &ResizeSidebar, _window, cx| {
+                                let width = this.sidebar_width;
+                                this.save(cx, move || folders::save_sidebar_width(width));
+                            }))
+                            .child(self.sidebar(window, cx))
+                            .child(self.sidebar_handle())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(self.header(cx))
+                                    .child(self.body(cx)),
+                            ),
+                    )
                     .when_some(self.session_panel(window, cx), |this, panel| {
                         this.child(self.agent_handle()).child(panel)
                     }),
             )
-            .when_some(self.menu.as_ref(), |this, menu| this.child(self.menu(menu, cx)))
-            .child(div().text_xs().text_color(rgb(theme::MUTED)).child(
-                "clic en el título abre el PR · ⋯ o clic derecho: acciones · arrástralo a un grupo · cmd-r actualiza · cmd-1/2 pestañas · cmd-, ajustes",
-            ))
+            .when_some(self.menu.as_ref(), |this, menu| {
+                this.child(self.menu(menu, cx))
+            })
     }
 }
 

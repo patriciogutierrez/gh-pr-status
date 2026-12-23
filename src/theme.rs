@@ -1,19 +1,22 @@
-//! Colors shared by the views. Catppuccin Mocha.
+//! Colors shared by the views: Grafito, a neutral graphite with one blue
+//! accent, so the state colors are the only other hues on screen.
 
-pub const BASE: u32 = 0x1e1e2e;
-pub const MANTLE: u32 = 0x181825;
+pub const BASE: u32 = 0x17181b;
+pub const MANTLE: u32 = 0x111214;
 /// The row under the mouse: a step up from the base, under the surfaces.
-pub const ROW_HOVER: u32 = 0x25253a;
-pub const SURFACE: u32 = 0x313244;
-pub const SURFACE_HOVER: u32 = 0x45475a;
-pub const SURFACE_ACTIVE: u32 = 0x585b70;
-pub const BORDER: u32 = 0x45475a;
-pub const TEXT: u32 = 0xcdd6f4;
-pub const SUBTEXT: u32 = 0xa6adc8;
-pub const MUTED: u32 = 0x6c7086;
-pub const ACCENT: u32 = 0xcba6f7;
-pub const GREEN: u32 = 0xa6e3a1;
-pub const RED: u32 = 0xf38ba8;
-pub const YELLOW: u32 = 0xf9e2af;
+pub const ROW_HOVER: u32 = 0x1c1e21;
+pub const SURFACE: u32 = 0x1f2125;
+pub const SURFACE_HOVER: u32 = 0x2a2d32;
+pub const SURFACE_ACTIVE: u32 = 0x363a40;
+pub const BORDER: u32 = 0x33363c;
+pub const TEXT: u32 = 0xe8e9ec;
+pub const SUBTEXT: u32 = 0xb4b8bf;
+pub const MUTED: u32 = 0x8d929b;
+pub const ACCENT: u32 = 0x6ea8fe;
+/// Text on an `ACCENT` fill.
+pub const ON_ACCENT: u32 = 0x0b1220;
+pub const GREEN: u32 = 0x7ed69a;
+pub const RED: u32 = 0xf2777a;
+pub const YELLOW: u32 = 0xe8c46a;
 /// Slack's mark: a review asked for there.
-pub const TEAL: u32 = 0x94e2d5;
+pub const TEAL: u32 = 0x5fd4c4;
