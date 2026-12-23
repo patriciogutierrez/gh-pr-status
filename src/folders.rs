@@ -22,6 +22,9 @@ const COLLAPSED: &str = "collapsed";
 const AGENT_DIR: &str = "agent_dir:";
 /// Where the id of the Slack canvas the app keeps is remembered.
 const CANVAS_ID: &str = "canvas_id";
+/// Where the highest folder id in use at any deletion is remembered: branches
+/// keep their folder's id, so a new folder must not get a deleted one's.
+const LAST_ID: &str = "last_folder_id";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folder {
@@ -174,9 +177,17 @@ fn write_setting(db: &Connection, key: &str, value: &str) -> Result<(), String> 
 
 fn write_folder(db: &Connection, name: &str, parent: Option<i64>) -> Result<Folder, String> {
     db.execute(
-        "INSERT INTO folders (name, position, parent_id)
-         VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM folders), ?2)",
-        params![name, parent],
+        "INSERT INTO folders (id, name, position, parent_id)
+         VALUES (
+             1 + MAX(
+                 (SELECT COALESCE(MAX(id), 0) FROM folders),
+                 COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?3), 0)
+             ),
+             ?1,
+             (SELECT COALESCE(MAX(position), 0) + 1 FROM folders),
+             ?2
+         )",
+        params![name, parent, LAST_ID],
     )
     .map_err(db_error)?;
     Ok(Folder {
@@ -188,6 +199,14 @@ fn write_folder(db: &Connection, name: &str, parent: Option<i64>) -> Result<Fold
 
 fn write_deletion(db: &Connection, id: i64) -> Result<(), String> {
     let tx = db.unchecked_transaction().map_err(db_error)?;
+    tx.execute(
+        "INSERT INTO settings (key, value)
+         SELECT ?1, COALESCE(MAX(id), 0) FROM folders WHERE true
+         ON CONFLICT(key) DO UPDATE SET
+             value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
+        params![LAST_ID],
+    )
+    .map_err(db_error)?;
     tx.execute(
         "DELETE FROM members WHERE folder_id IN
              (SELECT id FROM folders WHERE id = ?1 OR parent_id = ?1)",
@@ -389,6 +408,20 @@ mod tests {
 
         assert_eq!(folders.list, [other]);
         assert!(folders.by_url.is_empty());
+    }
+
+    #[test]
+    fn a_new_folder_never_gets_a_deleted_ones_id() {
+        let db = db();
+        let first = write_folder(&db, "Pagos", None).unwrap();
+        let last = write_folder(&db, "Webhooks", None).unwrap();
+
+        write_deletion(&db, last.id).unwrap();
+        write_deletion(&db, first.id).unwrap();
+        let new = write_folder(&db, "Activaciones", None).unwrap();
+
+        assert_eq!(new.id, last.id + 1);
+        assert_eq!(read(&db).unwrap().list, [new]);
     }
 
     #[test]

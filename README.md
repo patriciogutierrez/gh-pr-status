@@ -176,7 +176,8 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
 - **Worktrees sin Orca**: «Terminal» en el menú de un PR abre una shell en el worktree de su
   rama. Si no hay uno, lo crea en `~/orca/workspaces/<repo>/<rama>` desde el repo de `~/code`, y
   Orca lo muestra cuando lo abras. Cada terminal es
-  una pestaña del panel, con × para cerrarla. El panel lista las de lo elegido en la barra
+  una pestaña del panel, con × para cerrarla; arrástrala sobre otra para dejarla en su lugar
+  (el orden dura hasta que cierres la app). El panel lista las de lo elegido en la barra
   lateral: un grupo, su agente y las de sus PRs; «Sin grupo», las de PRs sin grupo; «Todos»,
   todas. En un grupo sin agente, «+ Agente» lo abre; con uno, suma otro. En la barra lateral, un punto junto al
   contador resume los Claude del grupo: amarillo si alguno trabaja, verde si esperan tu
@@ -199,7 +200,8 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   `subgrupos.md` con el número de cada uno, y el agente marca cada rama con el subgrupo al que
   pertenece, así sus PRs caen ahí. Los repos se buscan en `~/code`, o en la
   carpeta de repos de Ajustes. La primera vez, Claude Code pregunta si confías en la carpeta
-  del grupo. Al eliminar un grupo, su carpeta queda en disco.
+  del grupo. Al eliminar un grupo se cierran sus agentes y terminales (si Claude está
+  trabajando, la app pregunta antes) y su carpeta queda en disco. Su número no se vuelve a usar.
 - Cada fila lleva en color su **siguiente acción**: lo primero que la traba (deploy fallido,
   conflictos, CI roja, cambios pedidos), si no lo que espera (CI, review de alguien, GitHub) y
   si no «Mergear». Es el único rótulo con color de la fila. Cuando es algo que un agente puede
