@@ -101,8 +101,8 @@ pub fn post(token: &str, method: &str, body: &Value) -> Result<Value, String> {
     answer(method, &output)
 }
 
-/// Calls a Slack Web API method with the user token.
-fn call(token: &str, method: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+/// Calls a Slack Web API method that takes a query string.
+pub fn call(token: &str, method: &str, query: &[(&str, &str)]) -> Result<Value, String> {
     let url = format!("https://slack.com/api/{method}");
     let mut command = Command::new(tool::path("curl"));
     command

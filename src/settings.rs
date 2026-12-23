@@ -55,6 +55,8 @@ pub const REVIEW_WEBHOOK: &str = "GH_PR_STATUS_REVIEW_WEBHOOK";
 pub const REVIEWERS: &str = "GH_PR_STATUS_REVIEWERS";
 pub const REVIEW_CHANNELS: &str = "GH_PR_STATUS_REVIEW_CHANNELS";
 pub const SLACK_TOKEN: &str = "GH_PR_STATUS_SLACK_TOKEN";
+pub const SLACK_APP_TOKEN: &str = "GH_PR_STATUS_SLACK_APP_TOKEN";
+pub const SLACK_BOT_TOKEN: &str = "GH_PR_STATUS_SLACK_BOT_TOKEN";
 pub const SLACK_CHANNEL: &str = "GH_PR_STATUS_SLACK_CHANNEL";
 pub const SLACK_TEAM: &str = "GH_PR_STATUS_SLACK_TEAM";
 pub const BOT: &str = "GH_PR_STATUS_BOT";
@@ -68,7 +70,7 @@ pub const COLUMN_WIDTH: &str = "GH_PR_STATUS_COLUMN_WIDTH";
 pub const COLUMN_WIDTHS: std::ops::RangeInclusive<f32> = 200.0..=800.0;
 
 /// Every setting, in the order the window lists them.
-pub const ALL: [Setting; 13] = [
+pub const ALL: [Setting; 15] = [
     setting(SLACK_USER, "Tu ID de Slack", "Va como quien pide la review"),
     secret(
         REVIEW_WEBHOOK,
@@ -89,6 +91,16 @@ pub const ALL: [Setting; 13] = [
         SLACK_TOKEN,
         "Token de Slack",
         "Token de usuario (xoxp-…): sigue los hilos de review (channels:history, groups:history) y mantiene el canvas (canvases:write)",
+    ),
+    secret(
+        SLACK_APP_TOKEN,
+        "Token de la app de Slack",
+        "Token de nivel de app (xapp-…, connections:write): escucha en vivo los canales de review",
+    ),
+    secret(
+        SLACK_BOT_TOKEN,
+        "Token del bot de Slack",
+        "Token del bot (xoxb-…): lee el historial de los canales de review (channels:history, users:read)",
     ),
     setting(
         SLACK_CHANNEL,

@@ -12,6 +12,7 @@ serde_json = "1"
 cocoa = "0.26"
 objc = "0.2.7"
 alacritty_terminal = "0.26.0"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
 
 [lints.rust]
 # objc 0.2's macros, used for the Dock badge, test a `cargo-clippy` feature.
