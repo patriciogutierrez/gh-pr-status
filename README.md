@@ -146,7 +146,7 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   trackpad o con shift+rueda, arrastrando el espacio vacío del tablero (el cursor es una mano
   abierta, que se cierra al tomar), y con la barra que
   aparece abajo al pasar el mouse, cuyo pulgar se puede arrastrar.
-- **Un agente por grupo**, en un panel bajo los PRs, a lo ancho de la ventana. Con un grupo elegido, el
+- **Un agente por grupo**, en un panel bajo los PRs, al lado de la barra lateral, que conserva todo el alto. Con un grupo elegido, el
   botón **Agentes** al pie de la barra lateral (o clic derecho → «Abrir agente») abre una terminal con
   `claude --add-dir ~/code` en la carpeta del grupo, para conversar qué hay que hacer y en qué
   repos; vuelve a la conversación anterior del grupo si la hay (`--continue`). El mismo botón
@@ -291,7 +291,7 @@ los muestra en la ventana principal al elegirlos:
   abre el mensaje en Slack, donde está el botón «Aprobar».
 - **Aprobadas**: todas las aprobadas, por día y hora de aprobación, como Mergeadas.
 
-Elegir un grupo, «Mis PRs» o «Mergeadas» vuelve a los PRs. Junto al título de la lista se ve si
+Mientras se ve una lista, las pestañas de PRs se esconden; elegir un grupo, o cmd-1 y cmd-2, vuelve a los PRs. Junto al título de la lista se ve si
 la conexión con Slack está en vivo.
 
 La app lee los mensajes que publican los workflows «Solicitar Review» v2 y v3 en los canales de
