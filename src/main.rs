@@ -1135,8 +1135,12 @@ impl Root {
         cx.notify();
     }
 
-    /// Moves the terminal's tab to where `target`'s is.
+    /// Moves the terminal's tab to where `target`'s is. The panel stays on
+    /// the terminal it shows, even if it was only there for being the first.
     fn move_session(&mut self, id: u64, target: u64, cx: &mut Context<Self>) {
+        if let Some(shown) = self.shown_session().map(|session| session.id) {
+            self.active.insert(self.scope(), shown);
+        }
         let at = |id| self.sessions.iter().position(|session| session.id == id);
         if let (Some(from), Some(to)) = (at(id), at(target)) {
             move_item(&mut self.sessions, from, to);
