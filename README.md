@@ -158,6 +158,12 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   remoto corre con `claude --remote-control "<Agente N · grupo>"`, así aparece con ese nombre en
   la app de Claude del celular sin escribir `/rc`, y su pestaña dice «remoto». El clic derecho
   del grupo ofrece lo mismo («Nuevo agente» y «Nuevo agente remoto»).
+- **Ver diff**, en el clic derecho de un PR o en las filas de Revisiones, abre el diff en una
+  ventana aparte, una pestaña por PR si el pedido trae varios: los archivos a la izquierda con
+  sus +/−, y a la derecha el diff unificado con números de línea, cada archivo plegable. Solo
+  dibuja lo que se ve, así un PR grande no la traba; `j` y `k` pasan de archivo y escape la
+  cierra. En un pedido que espera tu respuesta trae «Aprobar» (`gh pr review --approve`), en un
+  PR tuyo «Solicitar review», y siempre «Abrir en GitHub». Lo lee con `gh`, con tu sesión.
 - **La app abre donde la dejaste**: recuerda el tamaño de la ventana (abre centrada), el grupo elegido, la pestaña (Mis PRs,
   Mergeadas o una lista de Revisiones), si el panel estaba abierto y los agentes de cada grupo.
   Cada agente corre una conversación con ID propio (`--session-id`), y al abrir la app vuelve a
@@ -407,6 +413,8 @@ cargo clippy --all-targets
 | `src/slack_socket.rs` | El hilo que escucha los canales de review por Socket Mode y se reconecta |
 | `src/reviews_view.rs` | Las listas de Revisiones: esperan mi respuesta, enviadas y aprobadas |
 | `src/slack.rs` | Lectura de Slack con el token de usuario: el mensaje del pedido y sus respuestas |
+| `src/diff.rs` | El diff de un PR por archivo, leído con `gh`, y aprobarlo |
+| `src/diff_view.rs` | La ventana del diff |
 | `src/stack.rs` | Stacks de PRs (base sobre la rama de otro) y gemelas [MASTER]/[DEV] |
 | `src/status.rs` | En qué grupo cae un PR, sus badges y el "hace N min" |
 | `src/ui.rs` | Botones, pestañas, el pill de la acción y los badges del pipeline |
