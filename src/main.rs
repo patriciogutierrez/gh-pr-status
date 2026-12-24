@@ -17,6 +17,8 @@ mod agent;
 mod canvas;
 mod control;
 mod db;
+mod diff;
+mod diff_view;
 mod dock;
 mod folders;
 mod github;
@@ -2814,6 +2816,32 @@ impl Root {
             ));
             items.extend(self.worktree_items(pull, cx));
         }
+        let mine = self
+            .mine
+            .pulls()
+            .iter()
+            .any(|pull| pull.url == url && Some(pull.author.as_str()) == self.login());
+        let target = url.to_string();
+        items.push(ui::menu_item(
+            "menu-diff",
+            "Ver diff",
+            cx.listener(move |this, _event, _window, cx| {
+                let actions = if mine {
+                    let root = cx.entity().downgrade();
+                    diff_view::Actions::Mine(std::rc::Rc::new(move |url: &str, cx: &mut App| {
+                        root.update(cx, |this, cx| {
+                            this.open_review(url, review::Prefill::default(), cx)
+                        })
+                        .ok();
+                    }))
+                } else {
+                    diff_view::Actions::View
+                };
+                this.menu = None;
+                this.folders_error = diff_view::open(vec![target.clone()], actions, cx).err();
+                cx.notify();
+            }),
+        ));
         if let Some(link) = self.request_link(url) {
             items.push(ui::menu_item(
                 "menu-request",

@@ -9,7 +9,7 @@ use gpui::{IntoElement, SharedString, div, prelude::*, px, rgb};
 
 use crate::slack_reviews::{Request, Reviews};
 use crate::slack_socket::{self, Status};
-use crate::{merged, status, theme, ui};
+use crate::{diff_view, merged, status, theme, ui};
 
 /// Which of the sidebar's review lists is shown.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -52,10 +52,10 @@ pub fn body(list: List, reviews: Option<&Result<Reviews, String>>, me: &str) -> 
         None => crate::message("Cargando…", theme::SUBTEXT).into_any_element(),
         Some(Err(error)) => crate::message(error.clone(), theme::RED).into_any_element(),
         Some(Ok(reviews)) => match list {
-            List::Waiting => pending(reviews.waiting_on(me), |request| {
+            List::Waiting => pending(reviews.waiting_on(me), true, |request| {
                 format!("De {}", reviews.name(&request.requester))
             }),
-            List::Sent => pending(reviews.sent_pending(me), |request| {
+            List::Sent => pending(reviews.sent_pending(me), false, |request| {
                 format!("Para {}", reviews.name(&request.reviewer))
             }),
             List::Approved => approved(reviews, me),
@@ -89,8 +89,10 @@ pub fn body(list: List, reviews: Option<&Result<Reviews, String>>, me: &str) -> 
 }
 
 /// Requests not yet approved, newest first; `who` names the other person.
+/// `to_review` when they wait on the user, whose diff window can approve.
 fn pending<'a>(
     requests: impl Iterator<Item = &'a Request>,
+    to_review: bool,
     who: impl Fn(&Request) -> String,
 ) -> gpui::AnyElement {
     let rows: Vec<_> = requests
@@ -99,6 +101,7 @@ fn pending<'a>(
                 request,
                 who(request),
                 status::ago(crate::now() - request.asked_at()),
+                to_review,
             )
         })
         .collect();
@@ -132,7 +135,7 @@ fn approved(reviews: &Reviews, me: &str) -> gpui::AnyElement {
             format!("De {} · {approver}", reviews.name(&request.requester))
         };
         let day = merged::day_of(at);
-        let row = row(request, who, merged::time_of(at));
+        let row = row(request, who, merged::time_of(at), false);
         match days.last_mut() {
             Some((last, rows)) if *last == day => rows.push(row),
             _ => days.push((day, vec![row])),
@@ -181,7 +184,8 @@ fn connection_caption() -> (String, u32) {
 
 /// One request: who, its urgency and when, what was written, and its PRs.
 /// Clicking it opens the Slack message; a PR link opens the PR.
-fn row(request: &Request, who: String, when: String) -> gpui::AnyElement {
+fn row(request: &Request, who: String, when: String, to_review: bool) -> gpui::AnyElement {
+    let urls = request.pulls.clone();
     let permalink = request.permalink.clone();
     let summary = if request.comment.is_empty() {
         request
@@ -227,20 +231,46 @@ fn row(request: &Request, who: String, when: String) -> gpui::AnyElement {
         )
         .child(div().text_sm().truncate().child(summary))
         .when(!request.pulls.is_empty(), |this| {
-            this.child(div().flex().flex_wrap().gap_1().children(
-                request.pulls.iter().enumerate().map(|(index, url)| {
-                    let link = url.clone();
-                    ui::button(
-                        SharedString::from(format!("pull-{}-{index}", request.ts)),
-                        pull_label(url),
-                        true,
-                        move |_event, _window, cx| {
-                            cx.stop_propagation();
-                            cx.open_url(&link);
-                        },
-                    )
-                }),
-            ))
+            this.child(
+                div().flex().flex_wrap().gap_1().children(
+                    request
+                        .pulls
+                        .iter()
+                        .enumerate()
+                        .map(|(index, url)| {
+                            let link = url.clone();
+                            ui::button(
+                                SharedString::from(format!("pull-{}-{index}", request.ts)),
+                                pull_label(url),
+                                true,
+                                move |_event, _window, cx| {
+                                    cx.stop_propagation();
+                                    cx.open_url(&link);
+                                },
+                            )
+                            .into_any_element()
+                        })
+                        .chain(std::iter::once(
+                            ui::button(
+                                SharedString::from(format!("diff-{}", request.ts)),
+                                "Ver diff",
+                                true,
+                                move |_event, _window, cx| {
+                                    cx.stop_propagation();
+                                    let actions = if to_review {
+                                        diff_view::Actions::Review
+                                    } else {
+                                        diff_view::Actions::View
+                                    };
+                                    if let Err(error) = diff_view::open(urls.clone(), actions, cx) {
+                                        eprintln!("{error}");
+                                    }
+                                },
+                            )
+                            .into_any_element(),
+                        )),
+                ),
+            )
         })
         .into_any_element()
 }
