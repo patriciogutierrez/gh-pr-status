@@ -158,7 +158,7 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
   remoto corre con `claude --remote-control "<Agente N · grupo>"`, así aparece con ese nombre en
   la app de Claude del celular sin escribir `/rc`, y su pestaña dice «remoto». El clic derecho
   del grupo ofrece lo mismo («Nuevo agente» y «Nuevo agente remoto»).
-- **La app abre donde la dejaste**: recuerda el grupo elegido, la pestaña (Mis PRs,
+- **La app abre donde la dejaste**: recuerda el tamaño de la ventana (abre centrada), el grupo elegido, la pestaña (Mis PRs,
   Mergeadas o una lista de Revisiones), si el panel estaba abierto y los agentes de cada grupo.
   Cada agente corre una conversación con ID propio (`--session-id`), y al abrir la app vuelve a
   ella con `--resume`, uno tras otro, en el mismo orden de pestañas y con la pestaña que cada
