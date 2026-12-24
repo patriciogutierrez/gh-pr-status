@@ -8,7 +8,7 @@
 //! The windows poll [`version`] to know when to reload what is stored, and
 //! [`status`] to say how the connection is doing.
 
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
 use std::thread;
@@ -31,6 +31,8 @@ const UNCONFIGURED_WAIT: Duration = Duration::from_secs(30);
 /// Silence that makes the thread ping Slack; a second one in a row means the
 /// connection is dead.
 const QUIET: Duration = Duration::from_secs(30);
+/// How long reaching Slack's server may take before trying again.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 static VERSION: AtomicU64 = AtomicU64::new(0);
 static STATUS: Mutex<Status> = Mutex::new(Status::Starting);
@@ -134,9 +136,7 @@ fn listen(config: &Config, retry: &mut Duration) -> Result<(), String> {
     let url = opened["url"]
         .as_str()
         .ok_or("Slack no devolvió la URL de Socket Mode")?;
-    let (mut socket, _) = tungstenite::connect(url)
-        .map_err(|error| format!("No se pudo conectar a Slack: {error}"))?;
-    set_read_timeout(&socket)?;
+    let mut socket = open_socket(url)?;
 
     let mut pinged = false;
     loop {
@@ -211,16 +211,35 @@ fn catch_up(config: &Config) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Makes reads give up after `QUIET`, so a dead connection is noticed.
-fn set_read_timeout(socket: &WebSocket<MaybeTlsStream<TcpStream>>) -> Result<(), String> {
-    let stream = match socket.get_ref() {
-        MaybeTlsStream::Plain(stream) => stream,
-        MaybeTlsStream::Rustls(stream) => stream.get_ref(),
-        _ => return Err("Slack abrió una conexión de un tipo inesperado".to_string()),
-    };
+/// Opens the WebSocket at `url` with every step timed, the TLS and
+/// WebSocket handshakes included, so a network lost midway fails and is
+/// retried instead of waiting for good; later reads give up after `QUIET`.
+fn open_socket(url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    let (host, port) = host_port(url).ok_or("Slack devolvió una URL de Socket Mode inesperada")?;
+    let address = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|error| format!("No se pudo encontrar a Slack: {error}"))?
+        .next()
+        .ok_or("No se pudo encontrar a Slack")?;
+    let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
+        .map_err(|error| format!("No se pudo conectar a Slack: {error}"))?;
     stream
         .set_read_timeout(Some(QUIET))
-        .map_err(|error| format!("No se pudo configurar la conexión a Slack: {error}"))
+        .and_then(|()| stream.set_write_timeout(Some(QUIET)))
+        .map_err(|error| format!("No se pudo configurar la conexión a Slack: {error}"))?;
+    let (socket, _) = tungstenite::client_tls(url, stream)
+        .map_err(|error| format!("No se pudo conectar a Slack: {error}"))?;
+    Ok(socket)
+}
+
+/// The host and port of a `wss://` URL, 443 when it names none.
+fn host_port(url: &str) -> Option<(String, u16)> {
+    let authority = url.strip_prefix("wss://")?.split(['/', '?']).next()?;
+    match authority.rsplit_once(':') {
+        Some((host, port)) => Some((host.to_string(), port.parse().ok()?)),
+        None => Some((authority.to_string(), 443)),
+    }
+    .filter(|(host, _)| !host.is_empty())
 }
 
 fn timed_out(error: &std::io::Error) -> bool {
@@ -249,4 +268,23 @@ fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_socket_mode_url_reads_as_its_host_and_port() {
+        assert_eq!(
+            host_port("wss://wss-primary.slack.com/link/?ticket=abc&app_id=A1"),
+            Some(("wss-primary.slack.com".to_string(), 443))
+        );
+        assert_eq!(
+            host_port("wss://localhost:8443/link"),
+            Some(("localhost".to_string(), 8443))
+        );
+        assert_eq!(host_port("https://slack.com"), None);
+        assert_eq!(host_port("wss:///link"), None);
+    }
 }
