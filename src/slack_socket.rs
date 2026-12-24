@@ -216,13 +216,22 @@ fn catch_up(config: &Config) -> Result<Vec<String>, String> {
 /// retried instead of waiting for good; later reads give up after `QUIET`.
 fn open_socket(url: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
     let (host, port) = host_port(url).ok_or("Slack devolvió una URL de Socket Mode inesperada")?;
-    let address = (host.as_str(), port)
+    // Each of Slack's addresses in turn, as one may be unreachable.
+    let mut failure = "No se pudo encontrar a Slack".to_string();
+    let mut connected = None;
+    let addresses = (host.as_str(), port)
         .to_socket_addrs()
-        .map_err(|error| format!("No se pudo encontrar a Slack: {error}"))?
-        .next()
-        .ok_or("No se pudo encontrar a Slack")?;
-    let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
-        .map_err(|error| format!("No se pudo conectar a Slack: {error}"))?;
+        .map_err(|error| format!("No se pudo encontrar a Slack: {error}"))?;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+            Ok(stream) => {
+                connected = Some(stream);
+                break;
+            }
+            Err(error) => failure = format!("No se pudo conectar a Slack: {error}"),
+        }
+    }
+    let stream = connected.ok_or(failure)?;
     stream
         .set_read_timeout(Some(QUIET))
         .and_then(|()| stream.set_write_timeout(Some(QUIET)))
