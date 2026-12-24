@@ -3,7 +3,9 @@
 //! outside. One thread catches up on the channels' history, then keeps the
 //! connection and stores each request as it is posted, approved or deleted.
 //! Every time the connection drops it waits a little, catches up again and
-//! reconnects, so a closed laptop or a lost network loses nothing.
+//! reconnects, so a closed laptop or a lost network loses nothing; while
+//! connected it also reads the history again every few minutes, in case a
+//! live event went missing.
 //!
 //! The windows poll [`version`] to know when to reload what is stored, and
 //! [`status`] to say how the connection is doing.
@@ -12,7 +14,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tungstenite::stream::MaybeTlsStream;
@@ -31,6 +33,9 @@ const UNCONFIGURED_WAIT: Duration = Duration::from_secs(30);
 /// Silence that makes the thread ping Slack; a second one in a row means the
 /// connection is dead.
 const QUIET: Duration = Duration::from_secs(30);
+/// How often the history is read again while connected, to catch an
+/// approval or a request whose live event never arrived.
+const RECHECK: Duration = Duration::from_secs(5 * 60);
 /// How long reaching Slack's server may take before trying again.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -139,7 +144,14 @@ fn listen(config: &Config, retry: &mut Duration) -> Result<(), String> {
     let mut socket = open_socket(url)?;
 
     let mut pinged = false;
+    let mut caught_up: Option<Instant> = None;
     loop {
+        if caught_up.is_some_and(|at| at.elapsed() >= RECHECK) {
+            let outside = catch_up(config)?;
+            changed();
+            set_status(Status::Live { outside });
+            caught_up = Some(Instant::now());
+        }
         let message = match socket.read() {
             Ok(message) => message,
             Err(tungstenite::Error::Io(error)) if timed_out(&error) => {
@@ -169,6 +181,7 @@ fn listen(config: &Config, retry: &mut Duration) -> Result<(), String> {
                 changed();
                 *retry = RETRY_FIRST;
                 set_status(Status::Live { outside });
+                caught_up = Some(Instant::now());
             }
             Some("disconnect") => return Ok(()),
             Some("events_api") => {
