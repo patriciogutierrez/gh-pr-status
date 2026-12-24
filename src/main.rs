@@ -540,6 +540,9 @@ struct Root {
     saved_snapshot: String,
     /// Saves where the window was left as the app quits.
     _save_on_quit: gpui::Subscription,
+    /// The window's size, kept as it resizes.
+    window_size: Option<snapshot::Size>,
+    _watch_window: Option<gpui::Subscription>,
 }
 
 impl Root {
@@ -595,6 +598,8 @@ impl Root {
             restored: false,
             saved_snapshot: String::new(),
             _save_on_quit: save_on_quit,
+            window_size: None,
+            _watch_window: None,
         };
         root.start_clock(cx);
         Self::load_folders(cx);
@@ -635,6 +640,7 @@ impl Root {
             },
             panel_open: self.panel_open,
             agents,
+            window: self.window_size,
         }
     }
 
@@ -675,6 +681,10 @@ impl Root {
         if !installed() {
             return;
         }
+        self.window_size = Some(size_of(window.window_bounds()));
+        self._watch_window = Some(cx.observe_window_bounds(window, |this, window, _| {
+            this.window_size = Some(size_of(window.window_bounds()));
+        }));
         cx.spawn_in(window, async move |this, cx| {
             let saved = cx
                 .background_executor()
@@ -5199,6 +5209,38 @@ impl Render for Root {
     }
 }
 
+/// The window's size as kept between launches: a zoomed or full-screen
+/// window's is the size it goes back to.
+fn size_of(bounds: WindowBounds) -> snapshot::Size {
+    let rect = bounds.get_bounds();
+    snapshot::Size {
+        width: f32::from(rect.size.width),
+        height: f32::from(rect.size.height),
+    }
+}
+
+/// Where the main window opens: centered, at the size it was left at when
+/// that still fits the screen, else at the default size.
+fn first_bounds(cx: &App) -> WindowBounds {
+    let saved = installed()
+        .then(|| folders::last_session().ok().flatten())
+        .flatten()
+        .and_then(|text| snapshot::Snapshot::from_json(&text))
+        .and_then(|snapshot| snapshot.window);
+    let screen = cx.primary_display().map(|display| display.bounds().size);
+    let fits = |size: &snapshot::Size| {
+        size.width >= 400.
+            && size.height >= 300.
+            && screen.is_none_or(|screen| {
+                size.width <= f32::from(screen.width) && size.height <= f32::from(screen.height)
+            })
+    };
+    let (width, height) = saved
+        .filter(fits)
+        .map_or((960., 760.), |size| (size.width, size.height));
+    WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(height)), cx))
+}
+
 /// Whether this is the app installed as a bundle, not a build run from the
 /// repo.
 fn installed() -> bool {
@@ -5303,7 +5345,7 @@ fn main() {
             ],
         }]);
 
-        let bounds = Bounds::centered(None, size(px(960.), px(760.)), cx);
+        let bounds = first_bounds(cx);
         let main_window = cx
             .open_window(
                 WindowOptions {
@@ -5311,7 +5353,7 @@ fn main() {
                         title: Some(SharedString::from("PR Manager")),
                         ..Default::default()
                     }),
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(bounds),
                     ..Default::default()
                 },
                 |window, cx| {

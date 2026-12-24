@@ -34,13 +34,22 @@ pub struct Agent {
     pub shown: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub place: Place,
     pub view: View,
     pub panel_open: bool,
     /// In their tabs' order.
     pub agents: Vec<Agent>,
+    /// How big the window was; `None` from before it was kept.
+    pub window: Option<Size>,
+}
+
+/// The window's size, in points.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Size {
+    pub width: f32,
+    pub height: f32,
 }
 
 impl Snapshot {
@@ -72,6 +81,10 @@ impl Snapshot {
             "place": place,
             "view": view,
             "panel_open": self.panel_open,
+            "window": self.window.map(|size| json!({
+                "width": size.width,
+                "height": size.height,
+            })),
             "agents": agents,
         })
         .to_string()
@@ -108,9 +121,18 @@ impl Snapshot {
             place,
             view,
             panel_open: value["panel_open"].as_bool()?,
+            window: window_size(&value["window"]),
             agents,
         })
     }
+}
+
+fn window_size(value: &Value) -> Option<Size> {
+    let number = |key: &str| value[key].as_f64().map(|number| number as f32);
+    Some(Size {
+        width: number("width")?,
+        height: number("height")?,
+    })
 }
 
 #[cfg(test)]
@@ -139,9 +161,23 @@ mod tests {
                     shown: true,
                 },
             ],
+            window: Some(Size {
+                width: 1400.,
+                height: 900.,
+            }),
         };
 
         assert_eq!(Snapshot::from_json(&snapshot.to_json()), Some(snapshot));
+    }
+
+    #[test]
+    fn a_snapshot_from_before_the_window_was_kept_reads_without_it() {
+        let old = r#"{"place":"all","view":"mine","panel_open":false,"agents":[]}"#;
+
+        assert_eq!(
+            Snapshot::from_json(old).map(|snapshot| snapshot.window),
+            Some(None)
+        );
     }
 
     #[test]
