@@ -38,6 +38,9 @@ pub struct Request {
     /// Seconds since the epoch.
     pub approved_at: Option<i64>,
     pub permalink: Option<String>,
+    /// When the user put it aside without approving, in seconds since the
+    /// epoch. Only the app knows: Slack's message has no way to decline.
+    pub dismissed_at: Option<i64>,
 }
 
 impl Request {
@@ -67,11 +70,28 @@ impl Reviews {
             .filter(move |request| request.requester == me && request.approved_by.is_none())
     }
 
-    /// Requests waiting on `me`.
+    /// Requests waiting on `me`, but the ones `me` dismissed.
     pub fn waiting_on(&self, me: &str) -> impl Iterator<Item = &Request> {
-        self.requests
+        self.requests.iter().filter(move |request| {
+            request.reviewer == me
+                && request.approved_by.is_none()
+                && request.dismissed_at.is_none()
+        })
+    }
+
+    /// Requests waiting on `me` that `me` dismissed, the latest first.
+    pub fn dismissed(&self, me: &str) -> Vec<&Request> {
+        let mut dismissed: Vec<_> = self
+            .requests
             .iter()
-            .filter(move |request| request.reviewer == me && request.approved_by.is_none())
+            .filter(|request| {
+                request.reviewer == me
+                    && request.approved_by.is_none()
+                    && request.dismissed_at.is_some()
+            })
+            .collect();
+        dismissed.sort_by_key(|request| std::cmp::Reverse(request.dismissed_at));
+        dismissed
     }
 
     /// The approved requests, the latest approval first.
@@ -125,6 +145,7 @@ pub fn parse(message: &Value) -> Option<Request> {
         approved_by,
         approved_at,
         permalink: None,
+        dismissed_at: None,
     })
 }
 
@@ -485,6 +506,20 @@ fn display_name(user: &Value) -> Option<&str> {
     .find(|name| !name.trim().is_empty())
 }
 
+/// Puts the request aside at `at`, or back among the pending ones with `None`.
+pub fn dismiss(channel: &str, ts: &str, at: Option<i64>) -> Result<(), String> {
+    set_dismissed(&open()?, channel, ts, at)
+}
+
+fn set_dismissed(db: &Connection, channel: &str, ts: &str, at: Option<i64>) -> Result<(), String> {
+    db.execute(
+        "UPDATE slack_requests SET dismissed_at = ?3 WHERE channel = ?1 AND ts = ?2",
+        params![channel, ts, at],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
+
 /// Every stored request, newest first.
 pub fn load() -> Result<Reviews, String> {
     read(&open()?)
@@ -494,7 +529,7 @@ fn read(db: &Connection) -> Result<Reviews, String> {
     let requests = query(
         db,
         "SELECT channel, ts, requester, reviewer, urgency, pulls, comment,
-                approved_by, approved_at, permalink
+                approved_by, approved_at, permalink, dismissed_at
          FROM slack_requests ORDER BY CAST(ts AS REAL) DESC",
         |row| {
             let pulls: String = row.get(5)?;
@@ -509,6 +544,7 @@ fn read(db: &Connection) -> Result<Reviews, String> {
                 approved_by: row.get(7)?,
                 approved_at: row.get(8)?,
                 permalink: row.get(9)?,
+                dismissed_at: row.get(10)?,
             })
         },
     )?;
@@ -561,7 +597,16 @@ fn migrate(db: &Connection) -> Result<(), String> {
          CREATE TABLE IF NOT EXISTS slack_users (id TEXT PRIMARY KEY, name TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS slack_cursors (channel TEXT PRIMARY KEY, ts TEXT NOT NULL);",
     )
-    .map_err(db_error)
+    .map_err(db_error)?;
+    let has_dismissed = db
+        .prepare("SELECT 1 FROM pragma_table_info('slack_requests') WHERE name = 'dismissed_at'")
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(db_error)?;
+    if !has_dismissed {
+        db.execute_batch("ALTER TABLE slack_requests ADD COLUMN dismissed_at INTEGER;")
+            .map_err(db_error)?;
+    }
+    Ok(())
 }
 
 fn db_error(error: rusqlite::Error) -> String {
@@ -635,6 +680,40 @@ mod tests {
     #[test]
     fn a_message_that_is_not_a_request_is_skipped() {
         assert_eq!(parse(&json!({ "ts": "1.0", "text": "hola equipo" })), None);
+    }
+
+    #[test]
+    fn a_dismissed_request_leaves_the_waiting_list_survives_a_reread_and_can_come_back() {
+        let db = db();
+        store(&db, "C1", &v2_pending(), "U0B").unwrap();
+
+        set_dismissed(&db, "C1", "1798050724.925279", Some(1_798_060_000)).unwrap();
+        store(&db, "C1", &v2_pending(), "U0B").unwrap();
+        let dismissed = read(&db).unwrap();
+        set_dismissed(&db, "C1", "1798050724.925279", None).unwrap();
+        let restored = read(&db).unwrap();
+
+        assert_eq!(dismissed.waiting_on("U0B").count(), 0);
+        assert_eq!(dismissed.dismissed("U0B").len(), 1);
+        assert_eq!(restored.waiting_on("U0B").count(), 1);
+        assert!(restored.dismissed("U0B").is_empty());
+    }
+
+    #[test]
+    fn migrating_an_older_base_adds_the_dismissed_column_once() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE slack_requests (channel TEXT NOT NULL, ts TEXT NOT NULL,
+                 requester TEXT NOT NULL, reviewer TEXT NOT NULL, urgency TEXT NOT NULL,
+                 pulls TEXT NOT NULL, comment TEXT NOT NULL, approved_by TEXT,
+                 approved_at INTEGER, permalink TEXT, PRIMARY KEY (channel, ts));",
+        )
+        .unwrap();
+
+        migrate(&db).unwrap();
+        migrate(&db).unwrap();
+
+        assert!(read(&db).unwrap().requests.is_empty());
     }
 
     #[test]
