@@ -8,12 +8,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::control;
 use crate::github::{PullRequest, Review};
 use crate::pipeline::{Env, Milestone};
 use crate::tool;
 
 /// The app's bundle identifier; must match `BUNDLE_ID` in `scripts/bundle.sh`.
 const BUNDLE_ID: &str = "com.patriciogutierrez.pr-manager";
+/// Where a PR's own URL starts.
+const GITHUB: &str = "https://github.com/";
 
 /// What was last seen of a PR.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +38,9 @@ pub struct Notice {
     pub title: String,
     pub subtitle: String,
     pub body: String,
-    /// Opened when the notification is clicked, where the notifier allows it.
+    /// What the click opens, where the notifier allows it: a GitHub PR shows
+    /// in its group, a `prmanager://` link goes to the app, anything else
+    /// (a Slack message) opens as is, and an empty one brings the app forward.
     pub url: String,
 }
 
@@ -212,17 +217,26 @@ fn notifier(executable: Option<&Path>) -> PathBuf {
     bundled.unwrap_or_else(|| tool::path("terminal-notifier"))
 }
 
-/// What clicking the notification does: bring the app forward when it runs as
-/// the installed `.app`, or open the PR when it runs from `cargo run`, where
-/// activating the bundle id would launch the installed copy instead.
-fn click_action(url: &str, executable: Option<&Path>) -> [String; 2] {
+/// What clicking the notification does. In the installed `.app` it goes to
+/// what the notice is about: a PR's group or an agent through a `prmanager://`
+/// link, which the app takes and comes forward for. From `cargo run` those
+/// links would launch the installed copy, so there a PR opens on GitHub and an
+/// app link does nothing.
+fn click_action(url: &str, executable: Option<&Path>) -> Vec<String> {
     let bundled =
         executable.is_some_and(|path| path.to_string_lossy().contains(".app/Contents/MacOS/"));
-    if bundled {
-        ["-activate".to_string(), BUNDLE_ID.to_string()]
+    let target = if bundled && url.starts_with(GITHUB) {
+        control::pull_link(url)
     } else {
-        ["-open".to_string(), url.to_string()]
+        url.to_string()
+    };
+    if target.is_empty() || (!bundled && control::is_link(&target)) {
+        if bundled {
+            return vec!["-activate".to_string(), BUNDLE_ID.to_string()];
+        }
+        return Vec::new();
     }
+    vec!["-open".to_string(), target]
 }
 
 /// Keeps `terminal-notifier` from reading a value that starts with `-` as an
@@ -439,21 +453,46 @@ mod tests {
         assert!(notices.is_empty());
     }
 
-    #[test]
-    fn a_click_brings_the_installed_app_forward() {
-        let executable =
-            Path::new("/Users/me/Applications/PR Manager.app/Contents/MacOS/gh-pr-status");
+    const BUNDLED: &str = "/Users/me/Applications/PR Manager.app/Contents/MacOS/gh-pr-status";
+    const CARGO: &str = "/Users/me/code/gh-pr-status/target/debug/gh-pr-status";
 
-        let action = click_action("https://github.com/x/pull/1", Some(executable));
+    #[test]
+    fn a_click_on_a_pr_notice_shows_the_pr_in_the_installed_app() {
+        let action = click_action("https://github.com/x/pull/1", Some(Path::new(BUNDLED)));
+
+        assert_eq!(
+            action,
+            [
+                "-open",
+                "prmanager://pr?url=https%3A%2F%2Fgithub.com%2Fx%2Fpull%2F1"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_click_on_an_agent_notice_goes_to_that_agent() {
+        let action = click_action("prmanager://agente?sesion=3", Some(Path::new(BUNDLED)));
+
+        assert_eq!(action, ["-open", "prmanager://agente?sesion=3"]);
+    }
+
+    #[test]
+    fn a_click_without_a_target_brings_the_installed_app_forward() {
+        let action = click_action("", Some(Path::new(BUNDLED)));
 
         assert_eq!(action, ["-activate", BUNDLE_ID]);
     }
 
     #[test]
-    fn a_click_opens_the_pr_when_not_bundled() {
-        let executable = Path::new("/Users/me/code/gh-pr-status/target/debug/gh-pr-status");
+    fn an_app_link_does_nothing_when_not_bundled() {
+        let action = click_action("prmanager://agente?sesion=3", Some(Path::new(CARGO)));
 
-        let action = click_action("https://github.com/x/pull/1", Some(executable));
+        assert!(action.is_empty());
+    }
+
+    #[test]
+    fn a_click_opens_the_pr_when_not_bundled() {
+        let action = click_action("https://github.com/x/pull/1", Some(Path::new(CARGO)));
 
         assert_eq!(action, ["-open", "https://github.com/x/pull/1"]);
     }

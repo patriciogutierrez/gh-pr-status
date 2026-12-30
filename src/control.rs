@@ -30,6 +30,26 @@ pub enum Command {
     /// `solicitar-review?pr=<url>[&reviewer=…&canal=…&urgencia=…&comentario=…]`:
     /// the review form for the PR, filled in, for the user to send.
     Review { url: String, prefill: Prefill },
+    /// `agente?sesion=<id>`: the panel on that terminal, with its group, as a
+    /// notification about it opens.
+    Agent { session: u64 },
+    /// `pr?url=<url>`: the PR's group, as a notification about it opens.
+    Pull { url: String },
+}
+
+/// The link that shows the terminal `session` in its group.
+pub fn agent_link(session: u64) -> String {
+    format!("{SCHEME}agente?sesion={session}")
+}
+
+/// The link that shows the PR at `url` in its group.
+pub fn pull_link(url: &str) -> String {
+    format!("{SCHEME}pr?url={}", encode(url))
+}
+
+/// Whether `link` is one of the app's own.
+pub fn is_link(link: &str) -> bool {
+    link.starts_with(SCHEME)
 }
 
 /// The command in a `prmanager://` link, if it is one the app knows.
@@ -58,8 +78,24 @@ pub fn parse(link: &str) -> Option<Command> {
                 comment: param("comentario"),
             },
         }),
+        "agente" => Some(Command::Agent {
+            session: param("sesion")?.parse().ok()?,
+        }),
+        "pr" => Some(Command::Pull { url: param("url")? }),
         _ => None,
     }
+}
+
+/// Percent-encodes a link's parameter, the reverse of [`decode`].
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// Undoes the percent-encoding of a link's parameter.
@@ -186,6 +222,19 @@ mod tests {
             })
         );
         assert_eq!(parse("prmanager://nuevo-agente?grupo=x"), None);
+    }
+
+    #[test]
+    fn notification_links_read_back_as_what_they_show() {
+        let url = "https://github.com/Toku-IA/x/pull/7";
+
+        assert_eq!(parse(&agent_link(5)), Some(Command::Agent { session: 5 }));
+        assert_eq!(
+            parse(&pull_link(url)),
+            Some(Command::Pull {
+                url: url.to_string()
+            })
+        );
     }
 
     #[test]
