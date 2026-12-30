@@ -3207,13 +3207,14 @@ impl Root {
         let new_name = editing(&|target| matches!(target, Editing::New { parent: None, .. }));
 
         let me = settings::get(settings::SLACK_USER).unwrap_or_default();
-        let (waiting, sent, approved) = match &self.slack_reviews {
+        let (waiting, sent, approved, dismissed) = match &self.slack_reviews {
             Some(Ok(reviews)) => (
                 reviews.waiting_on(&me).count(),
                 reviews.sent_pending(&me).count(),
                 reviews.approved().len(),
+                reviews.dismissed(&me).len(),
             ),
-            _ => (0, 0, 0),
+            _ => (0, 0, 0, 0),
         };
         let groups = div()
             .id("sidebar")
@@ -3230,6 +3231,17 @@ impl Root {
             .child(self.review_entry(reviews_view::List::Waiting, waiting, true, cx))
             .child(self.review_entry(reviews_view::List::Sent, sent, false, cx))
             .child(self.review_entry(reviews_view::List::Approved, approved, false, cx))
+            .when(
+                dismissed > 0 || self.tab == Tab::Reviews(reviews_view::List::Dismissed),
+                |this| {
+                    this.child(self.review_entry(
+                        reviews_view::List::Dismissed,
+                        dismissed,
+                        false,
+                        cx,
+                    ))
+                },
+            )
             .child(div().h(px(10.)))
             .child(sidebar_heading("GRUPOS"))
             .child(self.sidebar_entry("Todos".to_string(), open.len(), Filter::All, window, cx))
@@ -3820,7 +3832,12 @@ impl Root {
         }
         if let Tab::Reviews(list) = self.tab {
             let me = settings::get(settings::SLACK_USER).unwrap_or_default();
-            return reviews_view::body(list, self.slack_reviews.as_ref(), &me);
+            let this = cx.entity().downgrade();
+            let refresh: reviews_view::Refresh = std::rc::Rc::new(move |cx: &mut App| {
+                this.update(cx, |this, cx| this.count_slack_reviews(cx))
+                    .ok();
+            });
+            return reviews_view::body(list, self.slack_reviews.as_ref(), &me, &refresh);
         }
 
         match &self.mine.load {

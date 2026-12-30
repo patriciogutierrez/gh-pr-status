@@ -303,6 +303,10 @@ los muestra en la ventana principal al elegirlos:
   aprobar**: la urgencia, quién, hace cuánto, el comentario y un botón por PR. Clic en la fila
   abre el mensaje en Slack, donde está el botón «Aprobar».
 - **Aprobadas**: todas las aprobadas, por día y hora de aprobación, como Mergeadas.
+- **Descartadas**: el mensaje de Slack solo trae «Aprobar», así que un pedido que no vas a
+  aprobar se saca de «Esperan mi respuesta» con su botón **Descartar**. Queda en esta lista,
+  que aparece solo cuando tiene alguno, y **Restaurar** lo devuelve. Es solo de la app: Slack
+  no se entera. Si igual alguien lo aprueba, pasa a Aprobadas.
 
 Mientras se ve una lista, las pestañas de PRs se esconden; elegir un grupo, o cmd-1 y cmd-2, vuelve a los PRs. Junto al título de la lista se ve si
 la conexión con Slack está en vivo.

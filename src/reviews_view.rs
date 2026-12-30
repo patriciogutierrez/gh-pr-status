@@ -5,9 +5,11 @@
 //! tab. A row opens its Slack message, where the "Aprobar" button is, and
 //! each PR link opens the PR.
 
-use gpui::{IntoElement, SharedString, div, prelude::*, px, rgb};
+use std::rc::Rc;
 
-use crate::slack_reviews::{Request, Reviews};
+use gpui::{App, IntoElement, SharedString, div, prelude::*, px, rgb};
+
+use crate::slack_reviews::{self, Request, Reviews};
 use crate::slack_socket::{self, Status};
 use crate::{diff_view, merged, status, theme, ui};
 
@@ -17,10 +19,12 @@ pub enum List {
     Waiting,
     Sent,
     Approved,
+    /// The ones waiting on the user that the user put aside.
+    Dismissed,
 }
 
 impl List {
-    const ALL: [List; 3] = [List::Waiting, List::Sent, List::Approved];
+    const ALL: [List; 4] = [List::Waiting, List::Sent, List::Approved, List::Dismissed];
 
     /// The name the list is remembered by.
     pub fn key(self) -> &'static str {
@@ -28,6 +32,7 @@ impl List {
             List::Waiting => "waiting",
             List::Sent => "sent",
             List::Approved => "approved",
+            List::Dismissed => "dismissed",
         }
     }
 
@@ -40,25 +45,45 @@ impl List {
             List::Waiting => "Esperan mi respuesta",
             List::Sent => "Enviadas sin aprobar",
             List::Approved => "Aprobadas",
+            List::Dismissed => "Descartadas",
         }
     }
 }
 
+/// Counts the requests again after a row changed one.
+pub type Refresh = Rc<dyn Fn(&mut App)>;
+
+/// What a row is for, which decides its buttons.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Kind {
+    /// Waits on the user: the diff can approve, and it can be dismissed.
+    Waiting,
+    /// Put aside: it can go back to the pending ones.
+    Dismissed,
+    Other,
+}
+
 /// The list `list` of `reviews` for Slack user `me`, under its title and
 /// how the connection to Slack is doing.
-pub fn body(list: List, reviews: Option<&Result<Reviews, String>>, me: &str) -> gpui::AnyElement {
+pub fn body(
+    list: List,
+    reviews: Option<&Result<Reviews, String>>,
+    me: &str,
+    refresh: &Refresh,
+) -> gpui::AnyElement {
     let (caption, color) = connection_caption();
     let content = match reviews {
         None => crate::message("Cargando…", theme::SUBTEXT).into_any_element(),
         Some(Err(error)) => crate::message(error.clone(), theme::RED).into_any_element(),
         Some(Ok(reviews)) => match list {
-            List::Waiting => pending(reviews.waiting_on(me), true, |request| {
+            List::Waiting => pending(reviews.waiting_on(me), Kind::Waiting, refresh, |request| {
                 format!("De {}", reviews.name(&request.requester))
             }),
-            List::Sent => pending(reviews.sent_pending(me), false, |request| {
+            List::Sent => pending(reviews.sent_pending(me), Kind::Other, refresh, |request| {
                 format!("Para {}", reviews.name(&request.reviewer))
             }),
-            List::Approved => approved(reviews, me),
+            List::Approved => approved(reviews, me, refresh),
+            List::Dismissed => dismissed(reviews, me, refresh),
         },
     };
 
@@ -89,10 +114,10 @@ pub fn body(list: List, reviews: Option<&Result<Reviews, String>>, me: &str) -> 
 }
 
 /// Requests not yet approved, newest first; `who` names the other person.
-/// `to_review` when they wait on the user, whose diff window can approve.
 fn pending<'a>(
     requests: impl Iterator<Item = &'a Request>,
-    to_review: bool,
+    kind: Kind,
+    refresh: &Refresh,
     who: impl Fn(&Request) -> String,
 ) -> gpui::AnyElement {
     let rows: Vec<_> = requests
@@ -101,7 +126,8 @@ fn pending<'a>(
                 request,
                 who(request),
                 status::ago(crate::now() - request.asked_at()),
-                to_review,
+                kind,
+                refresh,
             )
         })
         .collect();
@@ -114,7 +140,36 @@ fn pending<'a>(
         .into_any_element()
 }
 
-fn approved(reviews: &Reviews, me: &str) -> gpui::AnyElement {
+/// The dismissed requests, the latest dismissed first.
+fn dismissed(reviews: &Reviews, me: &str, refresh: &Refresh) -> gpui::AnyElement {
+    let rows: Vec<_> = reviews
+        .dismissed(me)
+        .into_iter()
+        .map(|request| {
+            let at = request.dismissed_at.unwrap_or_else(|| request.asked_at());
+            row(
+                request,
+                format!(
+                    "De {} · descartada {}",
+                    reviews.name(&request.requester),
+                    status::ago(crate::now() - at)
+                ),
+                status::ago(crate::now() - request.asked_at()),
+                Kind::Dismissed,
+                refresh,
+            )
+        })
+        .collect();
+    if rows.is_empty() {
+        return crate::message("No hay revisiones descartadas.", theme::SUBTEXT).into_any_element();
+    }
+    crate::list("reviews-dismissed-list")
+        .gap_2()
+        .children(rows)
+        .into_any_element()
+}
+
+fn approved(reviews: &Reviews, me: &str, refresh: &Refresh) -> gpui::AnyElement {
     let today = merged::day_of(crate::now());
     let mut days: Vec<(chrono::NaiveDate, Vec<gpui::AnyElement>)> = Vec::new();
     for request in reviews.approved() {
@@ -135,7 +190,7 @@ fn approved(reviews: &Reviews, me: &str) -> gpui::AnyElement {
             format!("De {} · {approver}", reviews.name(&request.requester))
         };
         let day = merged::day_of(at);
-        let row = row(request, who, merged::time_of(at), false);
+        let row = row(request, who, merged::time_of(at), Kind::Other, refresh);
         match days.last_mut() {
             Some((last, rows)) if *last == day => rows.push(row),
             _ => days.push((day, vec![row])),
@@ -184,8 +239,38 @@ fn connection_caption() -> (String, u32) {
 
 /// One request: who, its urgency and when, what was written, and its PRs.
 /// Clicking it opens the Slack message; a PR link opens the PR.
-fn row(request: &Request, who: String, when: String, to_review: bool) -> gpui::AnyElement {
+fn row(
+    request: &Request,
+    who: String,
+    when: String,
+    kind: Kind,
+    refresh: &Refresh,
+) -> gpui::AnyElement {
     let urls = request.pulls.clone();
+    let set_aside = (kind != Kind::Other).then(|| {
+        let (channel, ts, refresh) = (request.channel.clone(), request.ts.clone(), refresh.clone());
+        let (label, at) = if kind == Kind::Waiting {
+            ("Descartar", Some(crate::now()))
+        } else {
+            ("Restaurar", None)
+        };
+        ui::button(
+            SharedString::from(format!("dismiss-{}", request.ts)),
+            label,
+            true,
+            move |_event, _window, cx| {
+                cx.stop_propagation();
+                match slack_reviews::dismiss(&channel, &ts, at) {
+                    Ok(()) => {
+                        slack_socket::changed();
+                        refresh(cx);
+                    }
+                    Err(error) => eprintln!("{error}"),
+                }
+            },
+        )
+        .into_any_element()
+    });
     let permalink = request.permalink.clone();
     let summary = if request.comment.is_empty() {
         request
@@ -257,7 +342,7 @@ fn row(request: &Request, who: String, when: String, to_review: bool) -> gpui::A
                                 true,
                                 move |_event, _window, cx| {
                                     cx.stop_propagation();
-                                    let actions = if to_review {
+                                    let actions = if kind == Kind::Waiting {
                                         diff_view::Actions::Review
                                     } else {
                                         diff_view::Actions::View
@@ -268,7 +353,8 @@ fn row(request: &Request, who: String, when: String, to_review: bool) -> gpui::A
                                 },
                             )
                             .into_any_element(),
-                        )),
+                        ))
+                        .chain(set_aside),
                 ),
             )
         })

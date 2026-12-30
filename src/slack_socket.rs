@@ -275,7 +275,8 @@ fn socket_error(error: tungstenite::Error) -> String {
     format!("Se cortó la conexión con Slack: {error}")
 }
 
-fn changed() {
+/// Marks the stored requests as changed, so the window counts them again.
+pub fn changed() {
     VERSION.fetch_add(1, Ordering::Relaxed);
 }
 
