@@ -1415,8 +1415,8 @@ impl Root {
     }
 
     /// Notifies when a Claude session stops working to wait for the user,
-    /// unless the app is in front showing it; the click brings the app
-    /// forward.
+    /// unless the app is in front showing it; the click shows that session
+    /// in its group.
     fn watch_session(&mut self, terminal: &Entity<terminal::Terminal>, cx: &mut Context<Self>) {
         let state = terminal.read(cx).state();
         let shown = self.shown_session().map(|session| session.id);
@@ -1439,7 +1439,7 @@ impl Root {
             title: "Claude espera tu respuesta".to_string(),
             subtitle: session.label.to_string(),
             body: terminal.read(cx).title.clone().unwrap_or_default(),
-            url: String::new(),
+            url: control::agent_link(session.id),
         };
         cx.background_executor()
             .spawn(async move { notify::send(&notice) })
@@ -1960,6 +1960,25 @@ impl Root {
             Some(control::Command::Review { url, prefill }) => {
                 cx.activate(true);
                 self.open_review(url.trim_end_matches('/'), prefill, cx);
+            }
+            Some(control::Command::Agent { session }) => {
+                cx.activate(true);
+                let group = self
+                    .sessions
+                    .iter()
+                    .find(|shown| shown.id == session)
+                    .map(|shown| shown.group);
+                if let Some(group) = group {
+                    self.select(group.map_or(Filter::All, Filter::Folder), cx);
+                    self.show_session(session, window, cx);
+                }
+            }
+            Some(control::Command::Pull { url }) => {
+                cx.activate(true);
+                let url = url.trim_end_matches('/');
+                let group = self.folders.by_url.get(url).copied();
+                self.tab = Tab::Mine;
+                self.select(group.map_or(Filter::All, Filter::Folder), cx);
             }
             None => {
                 self.folders_error = Some(format!("La app no entiende el link {link}"));

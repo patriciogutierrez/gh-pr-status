@@ -28,7 +28,7 @@ notificaciones de macOS cuando un deploy avanza o falla y cuando te aprueban un 
 | Xcode completo (no solo Command Line Tools) | GPUI compila sus shaders con `xcrun -sdk macosx metal` | App Store, luego `sudo xcode-select -s /Applications/Xcode.app` |
 | Rust estable (probado con 1.92) | Compilar | `curl https://sh.rustup.rs -sSf \| sh` |
 | GitHub CLI (`gh`) con sesión iniciada | Todos los datos salen de `gh api graphql` | `brew install gh` y `gh auth login` |
-| `terminal-notifier` (opcional, recomendado) | Que el clic en una notificación traiga la app al frente | `brew install terminal-notifier` |
+| `terminal-notifier` (opcional, recomendado) | Que el clic en una notificación lleve al agente o al PR que avisa | `brew install terminal-notifier` |
 
 La app **no guarda ni maneja ningún token**: reutiliza la sesión de `gh`. Basta con que
 `gh auth status` muestre una cuenta con el scope `repo` (para ver PRs de repos privados).
@@ -105,8 +105,8 @@ si no lo instalaste).
 cargo run
 ```
 
-Así la app sí hereda las variables del shell. El clic en una notificación abre el PR en el
-navegador en vez de traer la app al frente, para no lanzar la copia instalada.
+Así la app sí hereda las variables del shell. El clic en una notificación de un PR lo abre en el
+navegador, y el de un agente no hace nada, para no lanzar la copia instalada.
 
 ## Qué muestra
 
@@ -330,7 +330,10 @@ de partida, así que abrir la app no repite corridas ni aprobaciones viejas. Avi
   `✓ Desplegado en prod` (o en development), `✗ Deploy falló en pre-prod`/`prod`,
   `🐦 Canary activo en prod` y `✗ Pipeline detenido` (por ejemplo, faltan approves).
 
-Con `terminal-notifier` el clic trae la app al frente. Sin él se usan notificaciones de
+Con `terminal-notifier` el clic lleva a lo que avisa: «Claude espera tu respuesta» abre el
+grupo y la pestaña de ese agente; un aviso de un PR abre su grupo en «Mis PRs»; una respuesta
+en Slack abre el mensaje en Slack. Lo hace con links `prmanager://agente?sesion=<id>` y
+`prmanager://pr?url=<url>`, que la app atiende. Sin él se usan notificaciones de
 `osascript`, que macOS atribuye a Script Editor: el clic abre Script Editor y no hay forma
 de cambiarlo.
 
