@@ -149,7 +149,8 @@ navegador en vez de traer la app al frente, para no lanzar la copia instalada.
 - **Un agente por grupo**, en un panel bajo los PRs, al lado de la barra lateral, que conserva todo el alto. Con un grupo elegido, el
   botón **Agentes** al pie de la barra lateral (o clic derecho → «Abrir agente») abre una terminal con
   `claude --add-dir ~/code` en la carpeta del grupo, para conversar qué hay que hacer y en qué
-  repos; vuelve a la conversación anterior del grupo si la hay (`--resume`). El mismo botón
+  repos; vuelve a la conversación anterior del grupo si la hay (`--resume`). Si el grupo nunca tuvo un
+  agente, primero pregunta si es **Local** o **Remoto**. El mismo botón
   lo oculta o lo vuelve a mostrar, y dice cuántos agentes del grupo corren, y las sesiones siguen corriendo hasta cerrar la app. Un grupo
   puede tener **varios agentes a la vez**: con uno corriendo, «+ Agente» en el panel (o clic
   derecho → «Nuevo agente») abre otra pestaña («Agente 2 · …») en la misma carpeta, con una

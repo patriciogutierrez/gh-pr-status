@@ -1008,18 +1008,36 @@ impl Root {
         }
     }
 
-    /// Shows the group's agent in the panel, starting it the first time or
-    /// after it ended. A subgroup opens its group's.
-    fn open_agent(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the group's agent in the panel, starting it again after it
+    /// ended. A subgroup opens its group's. A group that never had an agent
+    /// asks first whether it runs local or remote, with the menu at `at`.
+    fn open_agent(
+        &mut self,
+        id: i64,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.folders.root(id).map(|folder| folder.id) else {
             return;
         };
+        if self.group_agents(root).next().is_none() {
+            // Deferred: a click on a menu item closes the menu after its handler.
+            cx.defer_in(window, move |this, _window, cx| {
+                this.menu = Some(Menu {
+                    target: MenuFor::NewAgent(root),
+                    at,
+                });
+                cx.notify();
+            });
+            return;
+        }
         self.with_agent(root, window, cx, |_, _, _| {});
     }
 
     /// The sidebar foot's Agentes button: hides the panel, shows it again, or starts the
     /// selected group's agent when the group has no terminal yet.
-    fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_panel(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown_session().is_some() {
             self.panel_open = false;
             window.focus(&self.focus_handle);
@@ -1029,7 +1047,7 @@ impl Root {
                 window.focus(&session.terminal.focus_handle(cx));
             }
         } else if let Filter::Folder(root) = self.scope() {
-            self.open_agent(root, window, cx);
+            self.open_agent(root, at, window, cx);
         }
         cx.notify();
     }
@@ -2962,6 +2980,7 @@ impl Root {
             MenuFor::Pull(url) => self.pull_menu(url, cx),
             MenuFor::Folder(id) => {
                 let id = *id;
+                let at = menu.at;
                 let subgroup = self
                     .folders
                     .get(id)
@@ -2973,7 +2992,9 @@ impl Root {
                     } else {
                         "Abrir agente"
                     },
-                    cx.listener(move |this, _event, window, cx| this.open_agent(id, window, cx)),
+                    cx.listener(move |this, _event, window, cx| {
+                        this.open_agent(id, at, window, cx)
+                    }),
                 )];
                 items.push(ui::menu_item(
                     "menu-new-agent",
@@ -3431,9 +3452,11 @@ impl Root {
                         .when(enabled, |this| {
                             this.cursor_pointer()
                                 .hover(|style| style.bg(rgb(theme::SURFACE_HOVER)))
-                                .on_click(cx.listener(|this, _event, window, cx| {
-                                    this.toggle_panel(window, cx)
-                                }))
+                                .on_click(cx.listener(
+                                    |this, event: &gpui::ClickEvent, window, cx| {
+                                        this.toggle_panel(event.position(), window, cx)
+                                    },
+                                ))
                         })
                         .child(div().size(px(7.)).rounded_full().bg(rgb(if agents > 0 {
                             theme::GREEN
